@@ -30665,65 +30665,6 @@ _HANDLER_GUARD_COUNT = _install_handler_guard()
 logger.info("Handler safety net installed for %s handlers.", _HANDLER_GUARD_COUNT)
 
 
-# ═════════════════════════════════════════════════════════════════════════════
-# STARTUP · wiring, self-check, polling loop
-# ═════════════════════════════════════════════════════════════════════════════
-if __name__ == "__main__":
-    if "--link-phone" in sys.argv:
-        try:
-            owner_arg = sys.argv.index("--owner-id")
-            cli_owner_id = int(sys.argv[owner_arg + 1])
-        except (ValueError, IndexError):
-            raise SystemExit("Usage: python JoudBot.py --link-phone --owner-id TELEGRAM_USER_ID")
-        _personal_account_cli_phone_login(cli_owner_id)
-        raise SystemExit(0)
-    init_db()
-    _restrict_database_file_permissions()
-    _start_backup_runtime()
-    _start_personal_account_runtime()
-    _publish_worker_thread = threading.Thread(target=_publish_schedule_worker, name="arakel-publish-scheduler", daemon=True)
-    _publish_worker_thread.start()
-    # One light check a minute settles every hourly league; no thread per club.
-    _league_worker_thread = threading.Thread(target=_league_worker, name="joud-league-scheduler", daemon=True)
-    _league_worker_thread.start()
-    logger.info("Joud v%s starting | Developer: @ix_ik | Owner ID: %s", BOT_VERSION, PROJECT_OWNER_ID)
-    logger.info("AI configuration: Local=%s, Gemini key slots=%s, Cloudflare=%s; models: Local=%s, Gemini=%s, Cloudflare=%s",
-                LOCAL_AI_BASE_URL or "off",
-                len(GEMINI_API_KEYS),
-                bool(CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID),
-                (LOCAL_AI_MODEL or "auto") if LOCAL_AI_BASE_URL else "off", GEMINI_MODEL, CLOUDFLARE_AI_MODEL)
-    if not ai_feature_enabled():
-        logger.info("AI master switch is OFF (%s is not set); every AI entry point answers with the "
-                    "under-development message and no provider is contacted.", AI_ENABLED_ENV)
-    elif not ai_available():
-        logger.warning("No AI provider is configured; AI features will remain unavailable.")
-    elif LOCAL_AI_BASE_URL and not GEMINI_API_KEYS and not (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID):
-        logger.info("AI runs on the local endpoint only; no external AI provider is contacted.")
-    else:
-        if len(GEMINI_API_KEYS) < 3:
-            logger.warning("Only %s distinct Gemini key slot(s) loaded; expected up to 3. Check GEMINI_API_KEY_1..3.",
-                           len(GEMINI_API_KEYS))
-        if not (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID):
-            logger.warning("Cloudflare final fallback is not fully configured.")
-    _log_hardening_summary()
-    _register_telegram_commands()
-    _initialize_download_tools()
-    while True:
-        try:
-            bot.infinity_polling(
-                skip_pending=True,
-                timeout=30,
-                long_polling_timeout=30,
-                allowed_updates=["message", "callback_query", "my_chat_member", "chat_member"],
-            )
-            logger.warning("Polling stopped unexpectedly; restarting in 5 seconds.")
-            time.sleep(5)
-        except KeyboardInterrupt:
-            logger.info("Bot stopped.")
-            break
-        except Exception:
-            logger.exception("Polling failed; retrying in 10 seconds.")
-            time.sleep(10)
 
 # ═════════════════════════════════════════════════════════════════════════════
 # BATCH 11 · timed mute, polls, mentions, cleaning one member, reminders
@@ -31570,3 +31511,62 @@ def _b11_tick(now=None):
             logger.exception("Could not deliver a reminder in chat %s", chat_id)
 
 
+# ══════════════════════════════════════════════════════════
+# STARTUP · wiring, self-check, polling loop
+# ══════════════════════════════════════════════════════════
+if __name__ == "__main__":
+    if "--link-phone" in sys.argv:
+        try:
+            owner_arg = sys.argv.index("--owner-id")
+            cli_owner_id = int(sys.argv[owner_arg + 1])
+        except (ValueError, IndexError):
+            raise SystemExit("Usage: python JoudBot.py --link-phone --owner-id TELEGRAM_USER_ID")
+        _personal_account_cli_phone_login(cli_owner_id)
+        raise SystemExit(0)
+    init_db()
+    _restrict_database_file_permissions()
+    _start_backup_runtime()
+    _start_personal_account_runtime()
+    _publish_worker_thread = threading.Thread(target=_publish_schedule_worker, name="arakel-publish-scheduler", daemon=True)
+    _publish_worker_thread.start()
+    # One light check a minute settles every hourly league; no thread per club.
+    _league_worker_thread = threading.Thread(target=_league_worker, name="joud-league-scheduler", daemon=True)
+    _league_worker_thread.start()
+    logger.info("Joud v%s starting | Developer: @ix_ik | Owner ID: %s", BOT_VERSION, PROJECT_OWNER_ID)
+    logger.info("AI configuration: Local=%s, Gemini key slots=%s, Cloudflare=%s; models: Local=%s, Gemini=%s, Cloudflare=%s",
+                LOCAL_AI_BASE_URL or "off",
+                len(GEMINI_API_KEYS),
+                bool(CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID),
+                (LOCAL_AI_MODEL or "auto") if LOCAL_AI_BASE_URL else "off", GEMINI_MODEL, CLOUDFLARE_AI_MODEL)
+    if not ai_feature_enabled():
+        logger.info("AI master switch is OFF (%s is not set); every AI entry point answers with the "
+                    "under-development message and no provider is contacted.", AI_ENABLED_ENV)
+    elif not ai_available():
+        logger.warning("No AI provider is configured; AI features will remain unavailable.")
+    elif LOCAL_AI_BASE_URL and not GEMINI_API_KEYS and not (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID):
+        logger.info("AI runs on the local endpoint only; no external AI provider is contacted.")
+    else:
+        if len(GEMINI_API_KEYS) < 3:
+            logger.warning("Only %s distinct Gemini key slot(s) loaded; expected up to 3. Check GEMINI_API_KEY_1..3.",
+                           len(GEMINI_API_KEYS))
+        if not (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID):
+            logger.warning("Cloudflare final fallback is not fully configured.")
+    _log_hardening_summary()
+    _register_telegram_commands()
+    _initialize_download_tools()
+    while True:
+        try:
+            bot.infinity_polling(
+                skip_pending=True,
+                timeout=30,
+                long_polling_timeout=30,
+                allowed_updates=["message", "callback_query", "my_chat_member", "chat_member"],
+            )
+            logger.warning("Polling stopped unexpectedly; restarting in 5 seconds.")
+            time.sleep(5)
+        except KeyboardInterrupt:
+            logger.info("Bot stopped.")
+            break
+        except Exception:
+            logger.exception("Polling failed; retrying in 10 seconds.")
+            time.sleep(10)
