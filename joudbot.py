@@ -336,6 +336,47 @@ bot = telebot.TeleBot(
 )
 
 
+# ── NEVER AN EMPTY BUBBLE ───────────────────────────────────────────────────
+# A card whose every row came back empty, or a reply that is only dots, reads as
+# a broken message. One guard covers every send path, including the ones that
+# call the Telegram client directly instead of going through send_reply.
+_ANY_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
+_EMPTY_PUNCTUATION = " .·•…-–—_?؟!،,؛:\u200b\u200c\u200d\u200e\u200f"
+
+
+def message_is_empty(value):
+    """True when a person would read nothing at all in this text."""
+    raw = str(value or "")
+    if not raw.strip():
+        return True
+    plain = re.sub(r"<[^>]+>", "", raw)
+    if plain.strip(_EMPTY_PUNCTUATION).strip():
+        return False
+    return not _ANY_EMOJI.search(raw)
+
+
+def _guard_empty_sends(original):
+    """Wrap one send method so it never delivers a message with nothing in it."""
+    def guarded(*args, **kwargs):
+        text_value = kwargs.get("text")
+        if text_value is None:
+            for value in args:
+                if isinstance(value, str):
+                    text_value = value
+                    break
+        if text_value is not None and message_is_empty(text_value):
+            logger.info("Skipped an empty message instead of sending a blank bubble")
+            return None
+        return original(*args, **kwargs)
+    guarded.__name__ = getattr(original, "__name__", "guarded")
+    return guarded
+
+
+bot.send_message = _guard_empty_sends(bot.send_message)
+bot.reply_to = _guard_empty_sends(bot.reply_to)
+bot.edit_message_text = _guard_empty_sends(bot.edit_message_text)
+
+
 _ORIGINAL_INLINE_BUTTON = types.InlineKeyboardButton
 _EMOJI_UNIT = r"[\U0001F000-\U0001FAFF\u2600-\u27BF](?:\ufe0f|\ufe0e)?(?:[\U0001F3FB-\U0001F3FF])?(?:\u200d[\U0001F000-\U0001FAFF\u2600-\u27BF](?:\ufe0f|\ufe0e)?(?:[\U0001F3FB-\U0001F3FF])?)*"
 _LEADING_EMOJI_RE = re.compile(r"^((?:" + _EMOJI_UNIT + r"\s*)+)(.+)$", re.DOTALL)
@@ -540,6 +581,126 @@ def db():
         raise
     finally:
         conn.close()
+
+
+def _migrate_person_accounts(conn):
+    """Move every per-group money row onto the one account its owner carries.
+
+    Balances are summed, so a member who played in three groups keeps every
+    pound. Cooldowns keep the latest moment, property keeps its total, points
+    move onto the person, and the bank account, the vault and the steal totals
+    follow the same owner. A group fact — the message count, a warning, a mute,
+    a rank — stays exactly where it was. Running this again finds nothing left
+    to move, so it is safe on every start.
+    """
+    now = datetime.now(timezone.utc).isoformat()
+    wallets = {}
+    for row in conn.execute(
+            "SELECT user_id,balance,salary_job,last_invest_at,last_luck_at,last_salary_at,"
+            "last_train_at,last_gamble_at,created_at,updated_at FROM economy_wallets "
+            "WHERE chat_id<>?", (ACCOUNT_CHAT,)).fetchall():
+        entry = wallets.setdefault(int(row["user_id"]), {
+            "balance": 0, "job": "", "invest": 0.0, "luck": 0.0, "salary": 0.0,
+            "train": 0.0, "gamble": 0.0, "created": str(row["created_at"] or ""), "updated": "",
+        })
+        entry["balance"] += int(row["balance"] or 0)
+        for key, column in (("invest", "last_invest_at"), ("luck", "last_luck_at"),
+                            ("salary", "last_salary_at"), ("train", "last_train_at"),
+                            ("gamble", "last_gamble_at")):
+            entry[key] = max(entry[key], float(row[column] or 0))
+        if str(row["updated_at"] or "") >= entry["updated"]:
+            entry["updated"] = str(row["updated_at"] or "")
+            if row["salary_job"]:
+                entry["job"] = str(row["salary_job"])
+    for user_id, entry in wallets.items():
+        existing = conn.execute(
+            "SELECT 1 FROM economy_wallets WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, user_id)).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE economy_wallets SET balance=balance+?, "
+                "salary_job=CASE WHEN ?<>'' THEN ? ELSE salary_job END, "
+                "last_invest_at=MAX(last_invest_at,?), last_luck_at=MAX(last_luck_at,?), "
+                "last_salary_at=MAX(last_salary_at,?), last_train_at=MAX(last_train_at,?), "
+                "last_gamble_at=MAX(last_gamble_at,?), updated_at=? "
+                "WHERE chat_id=? AND user_id=?",
+                (entry["balance"], entry["job"], entry["job"], entry["invest"], entry["luck"],
+                 entry["salary"], entry["train"], entry["gamble"], now, ACCOUNT_CHAT, user_id))
+        else:
+            conn.execute(
+                "INSERT INTO economy_wallets(chat_id,user_id,balance,salary_job,last_invest_at,"
+                "last_luck_at,last_salary_at,last_train_at,last_gamble_at,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (ACCOUNT_CHAT, user_id, entry["balance"],
+                 entry["job"] or ECONOMY_DEFAULT_JOB, entry["invest"], entry["luck"],
+                 entry["salary"], entry["train"], entry["gamble"],
+                 entry["created"] or now, now))
+    conn.execute("DELETE FROM economy_wallets WHERE chat_id<>?", (ACCOUNT_CHAT,))
+
+    for row in conn.execute(
+            "SELECT user_id,item_key,SUM(quantity) AS total FROM economy_items "
+            "WHERE chat_id<>? GROUP BY user_id,item_key", (ACCOUNT_CHAT,)).fetchall():
+        conn.execute(
+            "INSERT INTO economy_items(chat_id,user_id,item_key,quantity,updated_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(chat_id,user_id,item_key) DO UPDATE SET "
+            "quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
+            (ACCOUNT_CHAT, int(row["user_id"]), str(row["item_key"]),
+             int(row["total"] or 0), now))
+    conn.execute("DELETE FROM economy_items WHERE chat_id<>?", (ACCOUNT_CHAT,))
+
+    for row in conn.execute(
+            "SELECT user_id,SUM(points) AS total FROM community_members "
+            "WHERE chat_id<>? GROUP BY user_id", (ACCOUNT_CHAT,)).fetchall():
+        conn.execute(
+            "INSERT OR IGNORE INTO community_members(chat_id,user_id,points,message_count,"
+            "created_at,updated_at) VALUES(?,?,0,0,?,?)",
+            (ACCOUNT_CHAT, int(row["user_id"]), now, now))
+        conn.execute(
+            "UPDATE community_members SET points=points+?,updated_at=? WHERE chat_id=? AND user_id=?",
+            (int(row["total"] or 0), now, ACCOUNT_CHAT, int(row["user_id"])))
+    conn.execute("UPDATE community_members SET points=0 WHERE chat_id<>?", (ACCOUNT_CHAT,))
+
+    for row in conn.execute(
+            "SELECT user_id,SUM(balance) AS total,MIN(created_at) AS opened FROM member_vaults "
+            "WHERE chat_id<>? GROUP BY user_id", (ACCOUNT_CHAT,)).fetchall():
+        owner = int(row["user_id"])
+        existing = conn.execute(
+            "SELECT 1 FROM member_vaults WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, owner)).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE member_vaults SET balance=balance+?,updated_at=? WHERE chat_id=? AND user_id=?",
+                (int(row["total"] or 0), now, ACCOUNT_CHAT, owner))
+            continue
+        source = conn.execute(
+            "SELECT code_hash FROM member_vaults WHERE chat_id<>? AND user_id=? "
+            "ORDER BY updated_at DESC LIMIT 1", (ACCOUNT_CHAT, owner)).fetchone()
+        if source:
+            conn.execute(
+                "INSERT INTO member_vaults(chat_id,user_id,balance,code_hash,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?)",
+                (ACCOUNT_CHAT, owner, int(row["total"] or 0), source["code_hash"],
+                 row["opened"] or now, now))
+    conn.execute("DELETE FROM member_vaults WHERE chat_id<>?", (ACCOUNT_CHAT,))
+
+    for row in conn.execute(
+            "SELECT user_id,bank,card_type,number,created_at FROM b5_accounts "
+            "WHERE chat_id<>? ORDER BY created_at ASC", (ACCOUNT_CHAT,)).fetchall():
+        conn.execute(
+            "INSERT OR IGNORE INTO b5_accounts(chat_id,user_id,bank,card_type,number,created_at) "
+            "VALUES(?,?,?,?,?,?)",
+            (ACCOUNT_CHAT, int(row["user_id"]), row["bank"], row["card_type"],
+             row["number"], row["created_at"]))
+    conn.execute("DELETE FROM b5_accounts WHERE chat_id<>?", (ACCOUNT_CHAT,))
+
+    for row in conn.execute(
+            "SELECT user_id,kind,SUM(total) AS total FROM b5_steal_totals "
+            "WHERE chat_id<>? GROUP BY user_id,kind", (ACCOUNT_CHAT,)).fetchall():
+        conn.execute(
+            "INSERT INTO b5_steal_totals(chat_id,user_id,kind,total) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,user_id,kind) DO UPDATE SET total=total+excluded.total",
+            (ACCOUNT_CHAT, int(row["user_id"]), str(row["kind"]), int(row["total"] or 0)))
+    conn.execute("DELETE FROM b5_steal_totals WHERE chat_id<>?", (ACCOUNT_CHAT,))
 
 
 def init_db():
@@ -1517,6 +1678,9 @@ def init_db():
                 (legacy_owner_id,),
             )
             conn.execute("DELETE FROM extra_publish_auto_reply WHERE user_id=0")
+        # One account per person: every older per-group money row is merged onto
+        # its owner here, on the first start after this build.
+        _migrate_person_accounts(conn)
 
 
 _GROUP_SETTING_CACHE = {}
@@ -1851,11 +2015,15 @@ def member_status(chat_id, user_id, force=False):
                 if item[0] < cutoff:
                     _member_status_cache.pop(old_key, None)
         return status
-    except ApiTelegramException:
+    except ApiTelegramException as exc:
+        logger.warning("Telegram refused the member lookup chat=%s user=%s: %s",
+                       chat_id, user_id, getattr(exc, "description", exc))
+        if cached:
+            return cached[1]
         return None
     except Exception:
         logger.debug("Could not refresh member status for chat %s", chat_id, exc_info=True)
-        return None
+        return cached[1] if cached else None
 
 def is_admin(chat_id, user_id):
     return member_status(chat_id, user_id) in ("administrator", "creator")
@@ -2004,6 +2172,10 @@ def localize_legacy_reply(user_id, text):
 
 def send_reply(message, text, *, preserve_html=False, **kwargs):
     text = localize_legacy_reply(getattr(getattr(message, "from_user", None), "id", None), text)
+    if not str(text or "").strip(" ."):
+        # Never send an empty bubble: a card with nothing in it reads as a bug.
+        logger.info("Skipped an empty reply in chat %s", getattr(message.chat, "id", "?"))
+        return None
     payload = text if preserve_html else text[:MAX_MESSAGE_LENGTH]
     try:
         return bot.reply_to(message, payload, disable_web_page_preview=True, **kwargs)
@@ -2312,7 +2484,7 @@ def admin_only(message, minimum_role="moderator"):
         send_reply(message, "هذا الأمر يعمل داخل المجموعات فقط.")
         return False
     actor_status = member_status(message.chat.id, message.from_user.id, force=True)
-    if actor_status not in ("creator", "administrator", "member"):
+    if actor_status in ("left", "kicked"):
         send_reply(message, "يجب أن تكون عضوًا حاليًا في المجموعة لاستخدام هذا الأمر.")
         return False
     role = get_role(message.chat.id, message.from_user.id)
@@ -3328,20 +3500,25 @@ def about_command(message):
 def help_center_text(user_id):
     en = user_language(user_id) == "en"
     if en:
-        return ui_card("Joud — Help Center",
-                       ["Choose the topic you need. Each page explains how to use the actual bot features."])
+        return ui_card("Help Center",
+                       ["Topic ↢ choose the one you need",
+                        "Each page ↢ explains the real buttons, step by step"])
     return ui_card("مركز المساعدة",
-                   ["اختر الموضوع اللي تبي تعرفه، وكل صفحة تشرح الأزرار الحقيقية خطوة بخطوة."])
+                   ["الموضوع ↢ اختر اللي تبي تعرفه",
+                    "كل صفحة ↢ تشرح الأزرار الحقيقية خطوة بخطوة"])
 
-def help_center_markup(user_id):
+def help_center_markup(user_id, admin_view=True):
+    """A member sees the member pages only: no panel sections, no way back to a panel."""
     en = user_language(user_id) == "en"
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.add(_btn("How to use" if en else "كيفية الاستخدام", callback_data="help:usage"))
-    kb.row(_btn("Group management and protection" if en else "إدارة المجموعات والحماية", callback_data="help:management"),
-           _btn("Support and reports" if en else "الدعم والبلاغات", callback_data="help:support"))
+    if admin_view:
+        kb.row(_btn("Group management and protection" if en else "إدارة المجموعات والحماية", callback_data="help:management"),
+               _btn("Support and reports" if en else "الدعم والبلاغات", callback_data="help:support"))
     kb.add(_btn("Command list" if en else "قائمة الأوامر", callback_data="help:commands"))
     kb.add(_btn("About Joud" if en else "عن جود", callback_data="help:about"))
-    kb.add(_btn("Back to menu" if en else "العودة إلى لوحة التحكم", callback_data="help:back"))
+    if admin_view:
+        kb.add(_btn("Back to menu" if en else "العودة إلى لوحة التحكم", callback_data="help:back"))
     return kb
 
 def help_page_text(user_id, page):
@@ -3411,8 +3588,14 @@ def help_page_markup(user_id):
 
 @bot.message_handler(commands=["help"])
 def help_command(message):
+    # In a group a plain member gets the member pages, never the administration panel.
+    admin_view = True
+    if is_group(message.chat):
+        chat_id, actor = message.chat.id, message.from_user.id
+        admin_view = is_admin(chat_id, actor) or role_rank(get_role(chat_id, actor)) >= role_rank("moderator")
     bot.send_message(message.chat.id, help_center_text(message.from_user.id),
-                     reply_markup=help_center_markup(message.from_user.id), disable_web_page_preview=True)
+                     reply_markup=help_center_markup(message.from_user.id, admin_view=admin_view),
+                     disable_web_page_preview=True)
 
 @bot.callback_query_handler(func=lambda call: bool(call.data and call.data.startswith("help:")))
 def help_center_callback(call):
@@ -3422,13 +3605,23 @@ def help_center_callback(call):
     action = call.data.split(":", 1)[1]
     if action == "back":
         if is_group(call.message.chat):
-            text_value = sentinel_panel_text(call.message.chat.id, call.from_user.id)
-            markup = sentinel_home_markup(call.from_user.id, call.message.chat.id)
+            chat_id, actor = call.message.chat.id, call.from_user.id
+            if not (is_admin(chat_id, actor) or role_rank(get_role(chat_id, actor)) >= role_rank("moderator")):
+                # A member has no panel: a stale back button returns to the member pages.
+                bot.answer_callback_query(call.id)
+                text_value, markup = help_center_text(actor), help_center_markup(actor, admin_view=False)
+            else:
+                text_value = sentinel_panel_text(chat_id, actor)
+                markup = sentinel_home_markup(actor, chat_id)
         else:
             text_value = private_start_text(call.from_user.id)
             markup = private_start_markup(call.from_user.id, call.message.chat.id)
     elif action == "center":
-        text_value, markup = help_center_text(call.from_user.id), help_center_markup(call.from_user.id)
+        admin_view = True
+        if is_group(call.message.chat):
+            chat_id, actor = call.message.chat.id, call.from_user.id
+            admin_view = is_admin(chat_id, actor) or role_rank(get_role(chat_id, actor)) >= role_rank("moderator")
+        text_value, markup = help_center_text(call.from_user.id), help_center_markup(call.from_user.id, admin_view=admin_view)
     else:
         text_value, markup = help_page_text(call.from_user.id, action), help_page_markup(call.from_user.id)
     try:
@@ -3926,9 +4119,14 @@ def award_community_points(chat_id, user_id, points, event_key):
         return False
     now = datetime.now(timezone.utc).isoformat()
     with db() as conn:
+        # Two rows, one fact each: the room counts messages, the person holds points.
         conn.execute(
             "INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) VALUES(?,?,?,?)",
             (chat_id, user_id, now, now),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) VALUES(?,?,?,?)",
+            (ACCOUNT_CHAT, user_id, now, now),
         )
         cursor = conn.execute(
             "INSERT OR IGNORE INTO community_events(chat_id,user_id,event_key,points,created_at) VALUES(?,?,?,?,?)",
@@ -3938,13 +4136,19 @@ def award_community_points(chat_id, user_id, points, event_key):
             return False
         conn.execute(
             "UPDATE community_members SET points=points+?,updated_at=? WHERE chat_id=? AND user_id=?",
-            (int(points), now, chat_id, user_id),
+            (int(points), now, ACCOUNT_CHAT, user_id),
         )
-        row = conn.execute(
-            "SELECT points,message_count FROM community_members WHERE chat_id=? AND user_id=?",
+        points_now = conn.execute(
+            "SELECT points FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, user_id),
+        ).fetchone()
+        group_row = conn.execute(
+            "SELECT message_count FROM community_members WHERE chat_id=? AND user_id=?",
             (chat_id, user_id),
         ).fetchone()
-    _community_refresh_badges(chat_id, user_id, int(row["points"]), int(row["message_count"]))
+    _community_refresh_badges(chat_id, user_id,
+                              int(points_now["points"]) if points_now else int(points),
+                              int(group_row["message_count"]) if group_row else 0)
     return True
 
 
@@ -3969,6 +4173,10 @@ def record_community_activity(message):
             (chat_id, user_id, now.isoformat(), now.isoformat()),
         )
         conn.execute(
+            "INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) VALUES(?,?,?,?)",
+            (ACCOUNT_CHAT, user_id, now.isoformat(), now.isoformat()),
+        )
+        conn.execute(
             "UPDATE community_members SET message_count=message_count+1,last_active=?,updated_at=? WHERE chat_id=? AND user_id=?",
             (now.isoformat(), now.isoformat(), chat_id, user_id),
         )
@@ -3979,13 +4187,19 @@ def record_community_activity(message):
         if cursor.rowcount == 1:
             conn.execute(
                 "UPDATE community_members SET points=points+1 WHERE chat_id=? AND user_id=?",
-                (chat_id, user_id),
+                (ACCOUNT_CHAT, user_id),
             )
-        row = conn.execute(
-            "SELECT points,message_count FROM community_members WHERE chat_id=? AND user_id=?",
+        points_now = conn.execute(
+            "SELECT points FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, user_id),
+        ).fetchone()
+        group_row = conn.execute(
+            "SELECT message_count FROM community_members WHERE chat_id=? AND user_id=?",
             (chat_id, user_id),
         ).fetchone()
-    _community_refresh_badges(chat_id, user_id, int(row["points"]), int(row["message_count"]))
+    _community_refresh_badges(chat_id, user_id,
+                              int(points_now["points"]) if points_now else 0,
+                              int(group_row["message_count"]) if group_row else 0)
 
 
 def _community_member_target(message):
@@ -4002,13 +4216,17 @@ def community_profile_command(message):
     target = _community_member_target(message)
     with db() as conn:
         row = conn.execute(
-            "SELECT points,message_count,last_active FROM community_members WHERE chat_id=? AND user_id=?",
+            "SELECT message_count,last_active FROM community_members WHERE chat_id=? AND user_id=?",
             (message.chat.id, target),
         ).fetchone()
-    if not row:
+        points_row = conn.execute(
+            "SELECT 1 FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, target)).fetchone()
+    if not row and not points_row:
         send_reply(message, "لا يوجد نشاط مسجل لهذا العضو في نظام المجتمع حتى الآن.")
         return
-    points, messages = int(row["points"]), int(row["message_count"])
+    points = _person_points(message.chat.id, target)
+    messages = int(row["message_count"]) if row else 0
     badges = _community_refresh_badges(message.chat.id, target, points, messages)
     label = "ملفك" if target == message.from_user.id else "ملف العضو"
     badge_text = "، ".join(badges) if badges else "لا توجد شارات حتى الآن"
@@ -4034,22 +4252,27 @@ def community_top_command(message):
         return
     with db() as conn:
         rows = conn.execute(
-            "SELECT user_id,points,message_count FROM community_members WHERE chat_id=? "
-            "ORDER BY points DESC,message_count DESC,user_id ASC LIMIT 10",
-            (message.chat.id,),
+            "SELECT p.user_id AS user_id, p.points AS points, "
+            "COALESCE(g.message_count, 0) AS message_count "
+            "FROM community_members p "
+            "JOIN known_group_users k ON k.user_id = p.user_id AND k.chat_id=? "
+            "LEFT JOIN community_members g ON g.chat_id=? AND g.user_id = p.user_id "
+            "WHERE p.chat_id=? AND p.points>0 "
+            "ORDER BY p.points DESC, message_count DESC, p.user_id ASC LIMIT 10",
+            (int(message.chat.id), int(message.chat.id), ACCOUNT_CHAT),
         ).fetchall()
     if not rows:
         send_reply(message, "لا يوجد ترتيب حاليًا؛ ابدأوا التفاعل داخل المجموعة.")
         return
-    lines = ["<b>🏆 ترتيب نشطاء المجموعة</b>"]
+    lines = []
     for index, row in enumerate(rows, start=1):
         uid, points = int(row["user_id"]), int(row["points"])
         # The cached display name, never a guessed one; a member the bot has not
         # seen yet keeps a neutral label instead of repeating "عضو" for every row.
         member_label = esc(ui_member_name(message.chat.id, uid, fallback="عضو"))
-        lines.append(f"{index}. <a href=\"tg://user?id={uid}\">{member_label}</a> — "
-                     f"<b>{points}</b> نقطة | مستوى {community_level(points)}")
-    send_reply(message, "\n".join(lines))
+        lines.append(f"{_card_place(index, False)} ↢ {member_label} ↢ {points} نقطة، "
+                     f"مستوى {community_level(points)}")
+    send_reply(message, ui_card("ترتيب نشطاء المجموعة", lines))
 
 
 @bot.message_handler(commands=["poll"])
@@ -4208,7 +4431,7 @@ ECONOMY_COPY = {
     "row_member": ("العضو: {name}", "Member: {name}"),
     "row_balance": ("الرصيد: <b>{amount}</b>", "Balance: <b>{amount}</b>"),
     "row_job": ("الوظيفة: {job}", "Job: {job}"),
-    "row_properties": ("الممتلكات: {count} — بقيمة {amount}", "Properties: {count} — worth {amount}"),
+    "row_properties": ("الممتلكات: {count} ↢ بقيمة {amount}", "Properties: {count} ↢ worth {amount}"),
     "row_properties_none": ("الممتلكات: ما فيه شي إلى الحين", "Properties: none yet"),
     "row_wealth": ("الثروة كلها: <b>{amount}</b>", "Total wealth: <b>{amount}</b>"),
     "wallet_footer": ("ف = رصيدك · فلوس @عضو = رصيده · ممتلكاتي · الأغنياء · الاقتصاد لكل الأوامر",
@@ -4230,8 +4453,8 @@ ECONOMY_COPY = {
                  'Investment worked\nStaked ↢ {stake}\nResult ↢ +{profit}\nYour money ↢ {balance} 💸'),
     "invest_lose": ('استثمار فاشل\nاستثمرت ↢ {stake}\nالنتيجة ↢ -{loss}\nفلوسك ↢ {balance} 💸',
                  'Investment failed\nStaked ↢ {stake}\nResult ↢ -{loss}\nYour money ↢ {balance} 💸'),
-    "luck_usage": ("اكتب: حظ «المبلغ» — الحد الأدنى {minimum}. و«ح» لحالها تلعب برصيدك كله.",
-                   "Type: حظ <amount> — the minimum is {minimum}. Bare «ح» plays your whole balance."),
+    "luck_usage": ("اكتب: حظ «المبلغ» — الحد الأدنى {minimum}. و«حظ» لحالها تلعب برصيدك كله.",
+                   "Type: حظ <amount> — the minimum is {minimum}. Bare «حظ» plays your whole balance."),
     "luck_min": ("الحد الأدنى للحظ {minimum}.", "The minimum luck stake is {minimum}."),
     "luck_no_money": ("ما عندك كفاية لهذا الحظ. رصيدك {balance}.",
                       "You do not have enough for that stake. Your balance is {balance}."),
@@ -4246,7 +4469,7 @@ ECONOMY_COPY = {
     "salary_cooldown": ("راتبك ما هو جاهز بعد. الوظيفة: {job} — باقي {wait}.",
                         "Your salary is not ready yet. Job: {job} — {wait} left."),
     "jobs_title": ("🛠️ الوظائف", "💼 Jobs"),
-    "job_row": ("{job} — {pay} كل {wait}", "{job} — {pay} every {wait}"),
+    "job_row": ("{job} ↢ {pay} كل {wait}", "{job} ↢ {pay} every {wait}"),
     "jobs_footer": ("اكتب: اشتغل «الوظيفة» تختار وظيفتك، وبعدها راتب تستلم.",
                     'Type "اشتغل <job>" to take a job, then "راتب" to collect.'),
     "job_set": ("✅ وظيفتك الآن: <b>{job}</b>\nالراتب {pay} كل {wait}.",
@@ -4262,7 +4485,7 @@ ECONOMY_COPY = {
     "properties_footer": ('القيمة ↢ {value}',
                  'Value ↢ {value}'),
     "shop_title": ("🛒 المتجر", "🛒 Shop"),
-    "shop_row": ("{emoji} {item} — {amount}", "{emoji} {item} — {amount}"),
+    "shop_row": ("{emoji} {item} ↢ {amount}", "{emoji} {item} ↢ {amount}"),
     "sell_usage": ("اكتب: بيع «اسم الحاجة» — مثال: بيع سيارة. و«بيع ممت» تبيع كل شي عندك مرة واحدة.",
                    'Send: بيع <item> — for example: بيع سيارة. «بيع ممت» sells everything you own at once.'),
     "sell_all_card": ('تم البيع',
@@ -4282,8 +4505,8 @@ ECONOMY_COPY = {
     "sell_row_price": ("سعرها ↤ ( {price} )", "Price ↤ ( {price} )"),
     "sell_row_net": ("تاخذ بعد الخصم ↤ ( {net} )", "You get after the cut ↤ ( {net} )"),
     "sell_row_balance": ("رصيدك صار ↤ ( {balance} )", "Balance ↤ ( {balance} )"),
-    "shop_footer": ("اكتب: اشتري «الحاجة» — وتقدر تكتب العدد بعدها.",
-                    'Type "اشتري <item>", and add a number to buy more than one.'),
+    "shop_footer": ("الشراء ↢ اشتري «الحاجة»، وتقدر تكتب العدد بعدها",
+                    'Buying ↢ send اشتري <item>, and add a number to buy more than one'),
     "buy_usage": ("اكتب: اشتري «الحاجة». اكتب متجر تشوف القائمة والأسعار.",
                   'Type "اشتري <item>". Send "متجر" for the list and prices.'),
     "buy_no_money": ("ما عندك كفاية. السعر {cost} ورصيدك {balance}.",
@@ -4337,8 +4560,8 @@ ECONOMY_COPY = {
                  'Richest members'),
     "rich_empty": ("إلى الحين محدش استخدم نظام الفلوس في المجموعة. اكتب ف تبدأ.",
                    'Nobody has used the money system yet. Send "ف" to start.'),
-    "rich_row": ('{place} ↢ {name} — {wealth}',
-                 '{place} ↢ {name} — {wealth}'),
+    "rich_row": ('{place} ↢ {name} ↢ {wealth}',
+                 '{place} ↢ {name} ↢ {wealth}'),
     "rich_footer": ("الترتيب بالثروة من الأعلى للأقل، وبيشمل الأعضاء اللي استخدموا نظام الفلوس.",
                     "Ranked by wealth, highest first, among members who have used the money system."),
     "games_locked": ("🔒 <b>الألعاب مقفولة</b>\nالاستثمار والحظ والنادي مقفلة بقرار من إدارة المجموعة.\nالرصيد والراتب والتحويل والمتجر تشتغل عادي.",
@@ -4500,8 +4723,55 @@ def _econ_member_link(chat_id, user_id, en=None):
     return f'<a href="tg://user?id={int(user_id)}">{label}</a>'
 
 
+# ── ONE ACCOUNT PER PERSON ───────────────────────────────────────────────────
+# Money, property and the level that comes from points belong to the person, not
+# to the room: they follow the member into every group the bot is in. The account
+# row sits on one reserved chat id that no real chat can have, so every query
+# keeps its shape and an existing deployment upgrades itself on first run.
+ACCOUNT_CHAT = 0
+
+
+def _acct(chat_id=None):
+    """The one account a person owns, whatever group they are standing in."""
+    return ACCOUNT_CHAT
+
+
+def _group_people(chat_id):
+    """Every member the bot has seen in one group, for that group's own rankings."""
+    with db() as conn:
+        return [int(row["user_id"]) for row in conn.execute(
+            "SELECT user_id FROM known_group_users WHERE chat_id=?",
+            (int(chat_id),)).fetchall()]
+
+
+def _group_wallets(chat_id, limit=None):
+    """One group's own people, each read from the one account that person owns."""
+    ids = _group_people(chat_id)
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    sql = ("SELECT user_id,balance FROM economy_wallets WHERE chat_id=? "
+           f"AND user_id IN ({marks}) ORDER BY balance DESC, user_id ASC")
+    params = [ACCOUNT_CHAT] + ids
+    if limit:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    with db() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+def _person_points(chat_id, user_id):
+    """The level a member carries between groups: points are theirs, not the room's."""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT points FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, int(user_id))).fetchone()
+    return int(row["points"]) if row else 0
+
+
 def _econ_wallet(chat_id, user_id, create=True):
     """Read one member's wallet, opening it at the starting balance on first use."""
+    chat_id = ACCOUNT_CHAT
     now = datetime.now(timezone.utc).isoformat()
     with db() as conn:
         row = conn.execute(
@@ -4530,6 +4800,7 @@ def _econ_balance(chat_id, user_id):
 
 def _econ_credit(chat_id, user_id, amount):
     """Add money and return the new balance."""
+    chat_id = ACCOUNT_CHAT
     _econ_wallet(chat_id, user_id)
     now = datetime.now(timezone.utc).isoformat()
     with db() as conn:
@@ -4546,6 +4817,7 @@ def _econ_credit(chat_id, user_id, amount):
 
 def _econ_debit(chat_id, user_id, amount):
     """Take money only when it is really there; None means the balance was short."""
+    chat_id = ACCOUNT_CHAT
     _econ_wallet(chat_id, user_id)
     now = datetime.now(timezone.utc).isoformat()
     with db() as conn:
@@ -4570,6 +4842,7 @@ def _econ_claim_cooldown(chat_id, user_id, slot, cooldown):
         "salary": "last_salary_at", "train": "last_train_at",
         "gamble": "last_gamble_at",
     }[slot]
+    chat_id = ACCOUNT_CHAT
     _econ_wallet(chat_id, user_id)
     now = time.time()
     with db() as conn:
@@ -4600,6 +4873,7 @@ def _econ_release_cooldown(chat_id, user_id, slot):
         "salary": "last_salary_at", "train": "last_train_at",
         "gamble": "last_gamble_at",
     }[slot]
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         conn.execute(
             f"UPDATE economy_wallets SET {column}=0 WHERE chat_id=? AND user_id=?",
@@ -4617,6 +4891,8 @@ def _econ_move(chat_id, from_id, to_id, amount):
     amount = int(amount)
     if amount <= 0:
         return None
+    ledger_chat = int(chat_id)
+    chat_id = ACCOUNT_CHAT
     _econ_wallet(chat_id, from_id)
     _econ_wallet(chat_id, to_id)
     now = datetime.now(timezone.utc).isoformat()
@@ -4634,7 +4910,7 @@ def _econ_move(chat_id, from_id, to_id, amount):
         )
         conn.execute(
             "INSERT INTO economy_transfers(chat_id,from_id,to_id,amount,created_at) VALUES(?,?,?,?,?)",
-            (int(chat_id), int(from_id), int(to_id), amount, now),
+            (ledger_chat, int(from_id), int(to_id), amount, now),
         )
         row = conn.execute(
             "SELECT balance FROM economy_wallets WHERE chat_id=? AND user_id=?",
@@ -4760,6 +5036,7 @@ def game_result_rows(user_id, en, seconds=None, amount=0, balance=0, refusal="",
 
 
 def _econ_property_rows(chat_id, user_id):
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         rows = conn.execute(
             "SELECT item_key,quantity FROM economy_items WHERE chat_id=? AND user_id=? AND quantity>0",
@@ -4920,7 +5197,9 @@ def _economy_luck_command(message, rest):
         return
     minimum = _econ_money(ECONOMY_LUCK_MIN, user_id, en)
     if not rest:
-        send_reply(message, _econ_text(user_id, "luck_usage", en=en, minimum=minimum))
+        # Bare «حظ» stakes the whole balance; the usage card only shows when the
+        # amount is unreadable.
+        _economy_luck_all_command(message, [])
         return
     stake = _econ_amount(rest[0])
     if stake is None:
@@ -5129,7 +5408,7 @@ def _economy_work_command(message, rest):
     with db() as conn:
         conn.execute(
             "UPDATE economy_wallets SET salary_job=?,updated_at=? WHERE chat_id=? AND user_id=?",
-            (job_key, now, int(chat_id), int(user_id)),
+            (job_key, now, ACCOUNT_CHAT, int(user_id)),
         )
     send_reply(message, _econ_text(
         user_id, "job_set", en=en, job=esc(job[1] if en else job[0]),
@@ -5195,7 +5474,7 @@ def _economy_sell_all_command(message):
     net = gross - (gross * ECONOMY_SELL_CUT // 100)
     with db() as conn:
         conn.execute("DELETE FROM economy_items WHERE chat_id=? AND user_id=?",
-                     (int(chat_id), int(user_id)))
+                     (ACCOUNT_CHAT, int(user_id)))
     balance = _econ_credit(chat_id, user_id, net)
     log_action(chat_id, user_id, user_id, "بيع", f"all {sold} {net}")
     card_rows = [
@@ -5231,7 +5510,7 @@ def _economy_sell_command(message, rest):
         cursor = conn.execute(
             "UPDATE economy_items SET quantity=quantity-?,updated_at=? "
             "WHERE chat_id=? AND user_id=? AND item_key=? AND quantity>=?",
-            (count, datetime.now(timezone.utc).isoformat(), int(chat_id), int(user_id),
+            (count, datetime.now(timezone.utc).isoformat(), ACCOUNT_CHAT, int(user_id),
              item_key, count))
         if cursor.rowcount != 1:
             send_reply(message, _econ_text(user_id, "sell_none", en=en,
@@ -5249,6 +5528,7 @@ def _economy_sell_command(message, rest):
 
 
 def _economy_owned_count(chat_id, user_id, item_key):
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         row = conn.execute(
             "SELECT quantity FROM economy_items WHERE chat_id=? AND user_id=? AND item_key=?",
@@ -5334,7 +5614,7 @@ def _economy_buy_command(message, rest):
             "INSERT INTO economy_items(chat_id,user_id,item_key,quantity,updated_at) VALUES(?,?,?,?,?) "
             "ON CONFLICT(chat_id,user_id,item_key) DO UPDATE SET "
             "quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
-            (int(chat_id), int(user_id), item_key, int(count), now),
+            (ACCOUNT_CHAT, int(user_id), item_key, int(count), now),
         )
     owned = _economy_owned_count(chat_id, user_id, item_key)
     send_reply(message, _result_card(_econ_text(
@@ -5581,15 +5861,14 @@ def _economy_transfer_command(message, rest):
 def _economy_rich_command(message, rest):
     chat_id, user_id = message.chat.id, message.from_user.id
     en = user_language(user_id) == "en"
+    wallets = _group_wallets(chat_id)
+    ids = _group_people(chat_id)
+    marks = ",".join("?" for _ in ids) or "NULL"
     with db() as conn:
-        wallets = conn.execute(
-            "SELECT user_id,balance FROM economy_wallets WHERE chat_id=?",
-            (int(chat_id),),
-        ).fetchall()
         item_rows = conn.execute(
             "SELECT user_id,item_key,SUM(quantity) AS total FROM economy_items "
-            "WHERE chat_id=? GROUP BY user_id,item_key",
-            (int(chat_id),),
+            f"WHERE chat_id=? AND user_id IN ({marks}) GROUP BY user_id,item_key",
+            [ACCOUNT_CHAT] + ids,
         ).fetchall()
     if not wallets:
         send_reply(message, ui_card(_econ_text(user_id, "rich_title", en=en),
@@ -5615,7 +5894,8 @@ def _economy_rich_command(message, rest):
             user_id, "rich_row", en=en, place=_card_place(index, en),
             name=esc(ui_member_name(chat_id, owner, "member" if en else "عضو")),
             wealth=_plain_money(wealth, user_id, en)))
-    send_reply(message, ui_card(_econ_text(user_id, "rich_title", en=en), lines))
+    send_reply(message, ui_card(
+        _card_title_for(message, _econ_text(user_id, "rich_title", en=en)), lines))
 
 
 def _economy_games_command(message, enabled):
@@ -5665,7 +5945,7 @@ ECONOMY_ALIASES = (
     ("wallet_of", ("فلوس", "رصيد", "wallet")),
     ("invest", ("استثمار", "استثمر", "invest", "اس")),
     ("invest_all", ("تس",)),
-    ("luck", ("حظ", "luck", "ح")),
+    ("luck", ("حظ", "luck")),
     ("luck_all", ("تح",)),
     ("gamble", ("مضاربة", "مضاربه", "gamble", "مض")),
     ("gamble_all", ("مضاربة فلوسي", "مضاربه فلوسي")),
@@ -5749,7 +6029,9 @@ def _economy_command(text_value):
         if not rest and action == "luck" and head in {"ح"}:
             return ("luck_all", [])
         if rest and _econ_amount(rest[0]) is None:
-            return None
+            # «تحويل @عضو 50» puts the name first: answer with the form instead of
+            # staying silent, so a wrong order is a one-line correction.
+            return ("transfer", []) if action == "transfer" else None
         return (action, rest)
     if action in {"invest_all", "luck_all", "gamble_all"}:
         return (action, []) if not rest else None
@@ -5834,6 +6116,10 @@ def _economy_run(message, action, rest):
 
 def _economy_handle(message, text_value):
     """Run a typed money command. Returns True when this text was one."""
+    # While a تفكيك round is open a single letter is a guess at the word, not a
+    # money command; otherwise spelling the word fires فلوسي or راتب mid-round.
+    if len((text_value or "").strip()) == 1 and _TIKKA_ROUNDS.get(message.chat.id):
+        return False
     command = _economy_command(text_value)
     if not command:
         return False
@@ -5993,7 +6279,7 @@ GAMES_SERVICES_COPY = {
                              "I could not find “{city}”. Try another name, English works best: {example}"),
     "service_source": ("المصدر: {source}", "Source: {source}"),
     "coins_title": ("🪙 أسعار العملات الرقمية", "💱 Crypto prices"),
-    "coins_row": ("{coin} — <b>{usd}</b> · {egp}", "{coin} — <b>{usd}</b> · {egp}"),
+    "coins_row": ("{coin} ↢ <b>{usd}</b> · {egp}", "{coin} ↢ <b>{usd}</b> · {egp}"),
     "coins_footer": ("اكتب: سعر 2 بيتكوين تحسب مبلغ بعملة معينة. الأسعار تتحدث كل دقيقة.",
                      'Type "سعر 2 بيتكوين" to price an amount. Prices refresh every minute.'),
     "price_usage": ("اكتب: سعر «المبلغ» «العملة». مثال: سعر 2 بيتكوين",
@@ -6033,7 +6319,7 @@ GAMES_SERVICES_COPY = {
     # ── الانشاء ──
     "created_title": ("📅 تاريخ إنشاء الحساب — تقريبي", "📅 Account creation — approximate"),
     "created_row_id": ("رقم الحساب: <code>{account_id}</code>", "Account id: <code>{account_id}</code>"),
-    "created_row_year": ("التقدير: حوالي <b>{year}</b> — بين {low} و{high}.",
+    "created_row_year": ("التقدير: حوالي <b>{year}</b> ↢ بين {low} و{high}.",
                          "Estimate: around <b>{year}</b> — between {low} and {high}."),
     "created_row_new": ("التقدير: <b>{year}</b> أو بعدها.", "Estimate: <b>{year}</b> or later."),
     "created_footer": ("تيليجرام ما تنشر تاريخ الإنشاء الحقيقي، وذا تقدير من رقم الحساب. الرقم الأكبر = حساب أحدث.",
@@ -7322,7 +7608,7 @@ CLUB_COPY = {
     "card_record": ("فوز {wins} · تعادل {draws} · خسارة {losses}",
                     "Wins {wins} · Draws {draws} · Losses {losses}"),
     "card_players": ("اللاعبين: <b>{count}/{maximum}</b>", "Players: <b>{count}/{maximum}</b>"),
-    "card_player_row": ("{index}. {name} — مهارة {skill}", "{index}. {name} — skill {skill}"),
+    "card_player_row": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
     "card_empty": ("ما فيه لاعبين. اكتب: شراء لاعبين.", 'No players yet. Send "شراء لاعبين".'),
     "card_footer": ("شراء لاعبين · تدريب · تنافس · ضربة جزاء · مباراة ودية · مباراة · الدوري · توب النوادي",
                     'شراء لاعبين · تدريب · تنافس · ضربة جزاء · مباراة ودية · مباراة · الدوري · توب النوادي'),
@@ -7387,7 +7673,7 @@ CLUB_COPY = {
     "deleted": ("🗑️ نادي <b>{name}</b> انمسح بكل لاعبيه.", "🗑️ <b>{name}</b> and its players were deleted."),
     "deleted_none": ("ما فيه نادي باسمك أبدًا.", "You have no club to delete."),
     "top_title": ("🥇 توب النوادي", "🏆 Top clubs"),
-    "top_row": ("{index}. {name} — <b>{points}</b> نقطة · مهارة {skill}",
+    "top_row": ("{index}. {name} ↢ <b>{points}</b> نقطة · مهارة {skill}",
                 "{index}. {name} — <b>{points}</b> points · skill {skill}"),
     "top_empty": ("ما فيه نوادي في المجموعة. ابدأ بـ: انشاء نادي «اسم».",
                   'No clubs here yet. Start with "انشاء نادي <name>".'),
@@ -7413,11 +7699,11 @@ CLUB_COPY = {
     "league_status_open": ("مفتوح — القرعة {when}", "Open — draw {when}"),
     "league_status_running": ("القرعة اتعملت، النتايج جاية", "Draw made, results on the way"),
     "league_row_clubs": ("النوادي: <b>{count}/10</b>", "Clubs: <b>{count}/10</b>"),
-    "league_row_club": ("{index}. {name} — مهارة {skill}", "{index}. {name} — skill {skill}"),
+    "league_row_club": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
     "league_row_none": ("ما فيه نادي دخل الساعة هذي. اكتب: انضمام للدوري.",
                         'No club has joined this hour. Send "انضمام للدوري".'),
     "league_last_title": ("📊 نتيجة آخر دوري", "Last league result"),
-    "league_last_row": ("{first} {first_skill} — {second} {second_skill} · {outcome}",
+    "league_last_row": ("{first} {first_skill} ↢ {second} {second_skill} · {outcome}",
                         "{first} {first_skill} — {second} {second_skill} · {outcome}"),
     "league_outcome_win": ("{name} كسب", "{name} won"),
     "league_outcome_draw": ("تعادل", "Draw"),
@@ -8332,7 +8618,7 @@ B5_COPY = {
     "tip_line": ('المبلغ ↢ {amount}\nرصيدك ↢ {balance}\nباقي ↢ {wait}',
                  'Amount ↢ {amount}\nBalance ↢ {balance}\nNext in ↢ {wait}'),
     "tikka": ("تفكيك", "Unscramble"),
-    "tikka_word": ("تفكيك كلمة <b>{word}</b>", "Unscramble <b>{word}</b>"),
+    "tikka_word": ("الكلمة ↢ <b>{word}</b>", "Word ↢ <b>{word}</b>"),
     "tikka_how": ("ابعت الحروف مفصولة بمسافات، مثال: <code>{example}</code>",
                   "Send the letters separated by spaces, for example: <code>{example}</code>"),
     "tikka_correct": ("✅ فكيتها صح", "✅ You unscrambled it"),
@@ -8346,18 +8632,18 @@ B5_COPY = {
     "steal_usage": ("رد على رسالة العضو واكتب: زرف", "Reply to the member's message and send: زرف"),
     "steal_self": ("ما تزرف من نفسك ولا من حد أعلى منك.", "You cannot steal from yourself or from someone above you."),
     "steal_nothing": ("ما فيه شي تتزرف من العضو هذا.", "There is nothing to steal from that member."),
-    "steal_ok": ("🕵️ نجحت: خدت <b>{amount}</b> من {name} · رصيدك الآن <b>{balance}</b>",
-                 "🕵️ It worked: you took <b>{amount}</b> from {name} · your balance is now <b>{balance}</b>"),
-    "steal_caught": ("🚨 اتقفشت: دفعت <b>{fine}</b> غرامة لـ{name} · رصيدك الآن <b>{balance}</b>",
-                     "🚨 You were caught: you paid a <b>{fine}</b> fine to {name} · your balance is now <b>{balance}</b>"),
-    "steal_broke": ("🚨 اتقفشت ومعاكش حتى الغرامة (<b>{fine}</b>) · رصيدك <b>{balance}</b>",
-                    "🚨 You were caught with nothing to pay the <b>{fine}</b> fine · balance <b>{balance}</b>"),
+    "steal_ok": ("من ↢ {name}\nالمبلغ ↢ {amount}\nرصيدك ↢ {balance}",
+                 "From ↢ {name}\nAmount ↢ {amount}\nBalance ↢ {balance}"),
+    "steal_caught": ("من ↢ {name}\nالغرامة ↢ {fine}\nرصيدك ↢ {balance}",
+                     "From ↢ {name}\nFine ↢ {fine}\nBalance ↢ {balance}"),
+    "steal_broke": ("الغرامة ↢ {fine}\nرصيدك ↢ {balance}",
+                    "Fine ↢ {fine}\nBalance ↢ {balance}"),
     "steal_cooldown": ("انطر شوي قبل محاولة جديدة. باقي {wait}.",
                        "Wait before another attempt. {wait} left."),
     "market": ("سوق", "Market"),
     "market_empty": ("ما فيه شي معروضة الحين. اعرض شي: سوق بيع «الحاجة» «السعر»",
                      "Nothing is listed. List something: سوق بيع <item> <price>"),
-    "market_row": ("{index}. {item} ×{count} — <b>{price}</b> — من {seller}",
+    "market_row": ("{index}. {item} ×{count} ↢ <b>{price}</b> ↢ من {seller}",
                    "{index}. {item} ×{count} — <b>{price}</b> — by {seller}"),
     "market_usage": ("اكتب: سوق بيع «الحاجة» «السعر» · سوق اشتري «رقم» · سوق الغاء «رقم»",
                      "Send: سوق بيع <item> <price> · سوق اشتري <number> · سوق الغاء <number>"),
@@ -8375,7 +8661,7 @@ B5_COPY = {
                         "Not enough money. The price is {price} and your balance is {balance}."),
     "market_cancelled": ("✅ اتلغى عرض {item} ورجعتلك.", "✅ The {item} listing was cancelled and returned."),
     "weekly": ("جوائز الأسبوع", "Weekly prizes"),
-    "weekly_row": ('{place} ↢ {name} — {amount}',
+    "weekly_row": ('{place} ↢ {name} ↢ {amount}',
                  '{place} ↢ {name} — {amount}'),
     "weekly_none": ("إلى الحين محدش استخدم نظام الفلوس. اكتب ف تبدأ.",
                     "Nobody has used the money system yet. Send ف to start."),
@@ -8430,6 +8716,19 @@ def b5_now():
     return datetime.now(ZoneInfo(B5_ZONE)).strftime("%Y-%m-%d %H:%M")
 
 
+def _card_title_for(message, title):
+    """The card's own title, or "" when the reply quote above it says the same word.
+
+    Telegram prints the message a card replies to, so a title that repeats the
+    typed command shows the same word twice on screen.
+    """
+    typed = _normalize_ai_text(getattr(message, "text", "") or "").strip(" .!؟?،؛:ـ")
+    shown = _normalize_ai_text(title or "").strip(" .!؟?،؛:ـ")
+    if typed and shown and typed == shown:
+        return ""
+    return title
+
+
 def b5_card(message, action, result, extra_rows=None, en=None):
     """One tidy card: who, what, the result, then the time in Cairo."""
     user_id = message.from_user.id
@@ -8442,7 +8741,7 @@ def b5_card(message, action, result, extra_rows=None, en=None):
     rows.extend(extra_rows or [])
     # A card starts with its own title, never with the bot's name: the name only
     # appears in the greeting reply.
-    send_reply(message, ui_card(esc(action), rows))
+    send_reply(message, ui_card(_card_title_for(message, esc(action)), rows))
 
 
 def _b5_tip_today(chat_id, user_id):
@@ -8531,8 +8830,7 @@ def _tikka_start(message, en):
                                   "started": time.time(), "tries": 0}
     b5_card(message, _b5_text(user_id, "tikka", en=en),
             _b5_text(user_id, "tikka_word", en=en, word=esc(scrambled)),
-            [_b5_text(user_id, "tikka_how", en=en,
-                      example=esc(" ".join(scrambled[:3])))])
+            [_b5_text(user_id, "tikka_how", en=en, example=esc("ب ح ر"))])
 
 
 def _tikka_answer(message, text, en):
@@ -8646,7 +8944,8 @@ def _b5_steal(message, en):
     if victim_balance < STEAL_MIN:
         send_reply(message, _b5_text(user_id, "steal_nothing", en=en))
         return
-    name = _econ_member_link(chat_id, target, en)
+    # A card is plain text, so a tg:// link would be stripped and the name lost.
+    name = esc(ui_member_name(chat_id, target, "member" if en else "عضو"))
     percent = 1 + secrets.randbelow(STEAL_MAX_PERCENT)
     amount = min(victim_balance, max(STEAL_MIN, victim_balance * percent // 100))
     if secrets.randbelow(100) < 45:
@@ -8699,7 +8998,9 @@ def _market_show(message, en):
                               item=esc(_econ_item_label(item, en)),
                               count=int(row["quantity"]),
                               price=_econ_money(int(row["price"]), user_id, en),
-                              seller=_econ_member_link(message.chat.id, int(row["seller_id"]), en)))
+                              seller=esc(ui_member_name(
+                                  message.chat.id, int(row["seller_id"]),
+                                  "member" if en else "عضو"))))
     b5_card(message, _b5_text(user_id, "market", en=en),
             "\n".join(lines) if lines else _b5_text(user_id, "market_empty", en=en))
 
@@ -8740,7 +9041,7 @@ def _market_sell(message, rest, en):
         taken = conn.execute(
             "UPDATE economy_items SET quantity=quantity-?,updated_at=? "
             "WHERE chat_id=? AND user_id=? AND item_key=? AND quantity>=?",
-            (int(count), _b2_stamp(), int(chat_id), int(user_id), item_key, int(count)))
+            (int(count), _b2_stamp(), ACCOUNT_CHAT, int(user_id), item_key, int(count)))
         if taken.rowcount != 1:
             _econ_credit(chat_id, user_id, fee)
             send_reply(message, _b5_text(user_id, "market_not_owned", en=en,
@@ -8789,7 +9090,7 @@ def _market_buy(message, rest, en):
                 "INSERT INTO economy_items(chat_id,user_id,item_key,quantity,updated_at) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(chat_id,user_id,item_key) DO UPDATE SET "
                 "quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
-                (int(chat_id), int(user_id), str(row["item_key"]), int(row["quantity"]), _b2_stamp()))
+                (ACCOUNT_CHAT, int(user_id), str(row["item_key"]), int(row["quantity"]), _b2_stamp()))
     if not sold:
         _econ_move(chat_id, int(row["seller_id"]), user_id, price)
         send_reply(message, _b5_text(user_id, "market_gone", en=en))
@@ -8797,7 +9098,8 @@ def _market_buy(message, rest, en):
     b5_card(message, _b5_text(user_id, "market", en=en),
             _b5_text(user_id, "market_bought", en=en,
                      item=esc(_econ_item_label(item, en)), count=int(row["quantity"]),
-                     seller=_econ_member_link(chat_id, int(row["seller_id"]), en),
+                     seller=esc(ui_member_name(
+                         chat_id, int(row["seller_id"]), "member" if en else "عضو")),
                      price=_econ_money(price, user_id, en),
                      balance=_econ_money(moved, user_id, en)))
 
@@ -8821,11 +9123,38 @@ def _market_cancel(message, rest, en):
                 "INSERT INTO economy_items(chat_id,user_id,item_key,quantity,updated_at) VALUES(?,?,?,?,?) "
                 "ON CONFLICT(chat_id,user_id,item_key) DO UPDATE SET "
                 "quantity=quantity+excluded.quantity, updated_at=excluded.updated_at",
-                (int(chat_id), int(user_id), str(row["item_key"]), int(row["quantity"]), _b2_stamp()))
+                (ACCOUNT_CHAT, int(user_id), str(row["item_key"]), int(row["quantity"]), _b2_stamp()))
     item = ECONOMY_SHOP.get(str(row["item_key"]))
     b5_card(message, _b5_text(user_id, "market", en=en),
             _b5_text(user_id, "market_cancelled", en=en,
                      item=esc(_econ_item_label(item, en) if item else str(row["item_key"]))))
+
+
+def _my_rank_card(message, en):
+    """ترتيبي: the member's place in the same wealth ranking «الأغنياء» builds."""
+    chat_id, user_id = int(message.chat.id), int(message.from_user.id)
+    ids = [int(row["user_id"]) for row in _group_wallets(chat_id)]
+    title = _card_title_for(message, "My rank" if en else "ترتيبي")
+    if int(user_id) not in ids:
+        send_reply(message, ui_card(title, [
+            f"{'Rank' if en else 'ترتيبك'} ↢ " + ("not in the ranking yet" if en else "ما دخلت الترتيب بعد"),
+            f"{'Start' if en else 'البداية'} ↢ " + ("send ف" if en else "اكتب ف"),
+        ]))
+        return
+    position = ids.index(int(user_id)) + 1
+    send_reply(message, ui_card(title, [
+        f"{'Rank' if en else 'ترتيبك'} ↢ {position}",
+        f"{'Of' if en else 'من'} ↢ {len(ids)} " + ("members" if en else "عضو"),
+    ]))
+
+
+def _my_role_card(message, en):
+    """رتبتي: the sender's rank in this group, one line, no administrator check."""
+    chat_id, user_id = int(message.chat.id), int(message.from_user.id)
+    title = _card_title_for(message, "My rank" if en else "رتبتي")
+    send_reply(message, ui_card(title, [
+        f"{'Rank' if en else 'الرتبة'} ↢ {esc(role_title(get_role(chat_id, user_id), en))}",
+    ]))
 
 
 def _weekly_prize_amounts():
@@ -8833,10 +9162,7 @@ def _weekly_prize_amounts():
 
 
 def _weekly_richest(chat_id, limit=3):
-    with db() as conn:
-        return conn.execute(
-            "SELECT user_id,balance FROM economy_wallets WHERE chat_id=? "
-            "ORDER BY balance DESC, user_id ASC LIMIT ?", (int(chat_id), int(limit))).fetchall()
+    return _group_wallets(chat_id, limit)
 
 
 def _weekly_prize_rows(chat_id, en=False):
@@ -8866,9 +9192,7 @@ def _weekly_prizes_pay(chat_id, week=None):
                             (int(chat_id), week)).fetchone()
         if done:
             return []
-        rows = conn.execute(
-            "SELECT user_id FROM economy_wallets WHERE chat_id=? "
-            "ORDER BY balance DESC, user_id ASC LIMIT 3", (int(chat_id),)).fetchall()
+        rows = _group_wallets(chat_id, 3)
         if not rows:
             return []
         paid = []
@@ -8878,7 +9202,7 @@ def _weekly_prizes_pay(chat_id, week=None):
                 continue
             conn.execute(
                 "UPDATE economy_wallets SET balance=balance+?,updated_at=? WHERE chat_id=? AND user_id=?",
-                (amount, _b2_stamp(), int(chat_id), int(row["user_id"])))
+                (amount, _b2_stamp(), ACCOUNT_CHAT, int(row["user_id"])))
             paid.append((index, int(row["user_id"]), amount))
         conn.execute("INSERT OR REPLACE INTO b5_weekly_paid(chat_id,week,paid_at) VALUES(?,?,?)",
                      (int(chat_id), week, _b2_stamp()))
@@ -8891,7 +9215,7 @@ def _weekly_prize_tick():
     """One pass a day over the groups that use the money system."""
     with db() as conn:
         chat_ids = [int(row["chat_id"]) for row in conn.execute(
-            "SELECT DISTINCT chat_id FROM economy_wallets").fetchall()]
+            "SELECT DISTINCT chat_id FROM known_group_users WHERE chat_id<0").fetchall()]
     for chat_id in chat_ids:
         try:
             paid = _weekly_prizes_pay(chat_id)
@@ -8991,6 +9315,10 @@ def _b5_command(text_value):
         return ("tikka", [])
     if normalized == "ك":
         return ("kataba", [])
+    if normalized in {"ترتيبي", "ترتيبى", "myrank", "my rank"}:
+        return ("myrank", [])
+    if normalized in {"رتبتي", "رتبتى", "myrole", "my role"}:
+        return ("myrole", [])
     if normalized == "زرف":
         return ("steal", [])
     if normalized in {"جوايز الاسبوع", "جوائز الاسبوع", "جوائز الأسبوع"}:
@@ -9018,11 +9346,18 @@ def _b5_handle(message, text_value):
         return True
     if _tikka_answer(message, text_value, en):
         return True
+    # A spelling round is open: a single letter is a guess at the word, so it can
+    # never fire a one-letter command of its own («ب» for بقشيش، «ك» for ك).
+    if len(str(text_value or "").strip()) == 1 and _TIKKA_ROUNDS.get(message.chat.id):
+        return True
     command = _b5_command(text_value)
     if not command:
         return False
     action, rest = command
-    if feature_gate(message, FEATURE_BY_ACTION.get(action, "games")):
+    # A card that only reads back the member's own rank is not a game, so a
+    # locked games switch must not silence it.
+    if action not in ("myrank", "myrole") and feature_gate(
+            message, FEATURE_BY_ACTION.get(action, "games")):
         return True
     try:
         if action == "tip":
@@ -9031,6 +9366,10 @@ def _b5_handle(message, text_value):
             _tikka_start(message, en)
         elif action == "kataba":
             _kataba_start(message, en)
+        elif action == "myrank":
+            _my_rank_card(message, en)
+        elif action == "myrole":
+            _my_role_card(message, en)
         elif action == "steal":
             _b5_steal(message, en)
         elif action == "market":
@@ -9071,11 +9410,11 @@ B5_COPY.update({
     "summary": ("ملخص يومي", "Daily summary"),
     "summary_title": ("📋 ملخص آخر ٢٤ ساعة", "🗓 The last 24 hours"),
     "summary_empty": ("ما فيه نشاط مسجل في آخر ٢٤ ساعة.", "No activity was recorded in the last 24 hours."),
-    "summary_actions": ("• عمليات إشراف: <b>{count}</b> — {list}",
-                        "• Moderation actions: <b>{count}</b> — {list}"),
-    "summary_joined": ("• أعضاء جداد: <b>{count}</b> — {list}", "• New members: <b>{count}</b> — {list}"),
-    "summary_top": ("• أكثر الأعضاء تفاعلًا: {list}", "• Most active members: {list}"),
-    "summary_market": ("• السوق: <b>{count}</b> عرض مفتوح", "• Market: <b>{count}</b> open listings"),
+    "summary_actions": ("عمليات الإشراف ↢ <b>{count}</b> ({list})",
+                        "Moderation ↢ <b>{count}</b> ({list})"),
+    "summary_joined": ("أعضاء جداد ↢ <b>{count}</b> ({list})", "New members ↢ <b>{count}</b> ({list})"),
+    "summary_top": ("أكثر تفاعل ↢ {list}", "Most active ↢ {list}"),
+    "summary_market": ("السوق ↢ <b>{count}</b> عرض مفتوح", "Market ↢ <b>{count}</b> open listings"),
     "summary_on": ("✅ الملخص اليومي تفعّل، ينبعت كل يوم الساعة {hour} بتوقيت القاهرة.",
                    "✅ The daily summary is on; it is posted every day at {hour}:00 Cairo time."),
     "summary_off": ("تم إيقاف الملخص اليومي.", "The daily summary is off."),
@@ -9109,7 +9448,7 @@ B5_COPY.update({
     "saved_list": ("قائمتي", "My saved list"),
     "saved_empty": ("قائمتك فاضية. رد على رسالة واكتب: احفظ",
                     "Your list is empty. Reply to a message and send: احفظ"),
-    "saved_row": ("{index}. {preview} — {when}", "{index}. {preview} — {when}"),
+    "saved_row": ("{index}. {preview} ↢ {when}", "{index}. {preview} ↢ {when}"),
     "saved_deleted": ("✅ انمسح رقم {index}.", "✅ Number {index} was deleted."),
     "saved_gone": ("ما فيه عنصر بالرقم هذا.", "There is no item with that number."),
 })
@@ -9283,8 +9622,8 @@ def _duel_challenge(message, rest, en):
     log_action(chat_id, user_id, target, "مبارزة", f"stake={stake}")
     b5_card(message, _b5_text(user_id, "duel", en=en),
             _b5_text(user_id, "duel_started", en=en,
-                     challenger=_econ_member_link(chat_id, user_id, en),
-                     target=_econ_member_link(chat_id, target, en),
+                     challenger=esc(ui_member_name(chat_id, user_id, "member" if en else "عضو")),
+                     target=esc(ui_member_name(chat_id, target, "member" if en else "عضو")),
                      stake=_econ_money(stake, user_id, en)))
 
 
@@ -9314,8 +9653,8 @@ def _duel_accept(message, en):
     log_action(chat_id, winner, loser, "مبارزة", f"stake={stake}")
     b5_card(message, _b5_text(user_id, "duel", en=en),
             _b5_text(user_id, "duel_result", en=en,
-                     winner=_econ_member_link(chat_id, winner, en),
-                     loser=_econ_member_link(chat_id, loser, en),
+                     winner=esc(ui_member_name(chat_id, winner, "member" if en else "عضو")),
+                     loser=esc(ui_member_name(chat_id, loser, "member" if en else "عضو")),
                      stake=_econ_money(stake, user_id, en),
                      winner_balance=_econ_money(_econ_balance(chat_id, winner), user_id, en),
                      loser_balance=_econ_money(_econ_balance(chat_id, loser), user_id, en)))
@@ -9784,11 +10123,15 @@ B5_COPY.update({
                       "Send: انشاء حساب <bank> <card type>\nBanks ↤ {banks}\nCards ↤ {cards}"),
     "account_created": ("✅ اتفتح حسابك في <b>{bank}</b> بكارت <b>{card}</b>",
                         "✅ Your account is open at <b>{bank}</b> with a <b>{card}</b> card"),
-    "account_missing": ("ما فيه حساب باسمك — اكتب انشاء حساب.",
-                        "You have no account yet — send انشاء حساب."),
+    "account_missing": ("الحساب ↢ ما عندك حساب بنكي بعد\n"
+                        "الخطوة ↢ اكتب انشاء حساب\n"
+                        "محفظتك ↢ فلوسك محفوظة فيها، وهي شي ثاني غير الحساب البنكي",
+                        "Account ↢ You have no bank account yet\n"
+                        "Next ↢ Send انشاء حساب\n"
+                        "Wallet ↢ Your money sits in your wallet, which is separate from the bank account"),
     "account_row_name": ("الاسم: <b>{name}</b>", "Name: <b>{name}</b>"),
     "account_row_number": ("رقم الحساب: <code>{number}</code>", "Account number: <code>{number}</code>"),
-    "account_row_bank": ('البنك ↢ {bank} — {card}',
+    "account_row_bank": ('البنك ↢ {bank} ↢ {card}',
                  'Bank ↢ {bank} — {card}'),
     "account_row_balance": ("الرصيد: <b>{balance}</b>", "Balance: <b>{balance}</b>"),
     "account_row_stolen": ("اتزرف منك: <b>{amount}</b>", "Stolen from you: <b>{amount}</b>"),
@@ -9818,6 +10161,7 @@ def _card_lookup(text_value):
 
 
 def _account_row(chat_id, user_id):
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         row = conn.execute(
             "SELECT bank,card_type,number,created_at FROM b5_accounts WHERE chat_id=? AND user_id=?",
@@ -9832,7 +10176,7 @@ def _account_number(chat_id, user_id):
                     f"{secrets.randbelow(10000):04d}"
         with db() as conn:
             taken = conn.execute("SELECT 1 FROM b5_accounts WHERE chat_id=? AND number=?",
-                                 (int(chat_id), candidate)).fetchone()
+                                 (ACCOUNT_CHAT, candidate)).fetchone()
         if not taken:
             return candidate
     return f"{secrets.randbelow(10 ** 12):012d}"
@@ -9840,6 +10184,7 @@ def _account_number(chat_id, user_id):
 
 def _steal_totals(chat_id, user_id):
     """(taken, lost) for one member: what they stole and what was stolen from them."""
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         taken = conn.execute(
             "SELECT total FROM b5_steal_totals WHERE chat_id=? AND user_id=? AND kind='took'",
@@ -9851,6 +10196,7 @@ def _steal_totals(chat_id, user_id):
 
 
 def _steal_record(chat_id, user_id, kind, amount):
+    chat_id = ACCOUNT_CHAT
     with db() as conn:
         conn.execute(
             "INSERT INTO b5_steal_totals(chat_id,user_id,kind,total) VALUES(?,?,?,?) "
@@ -9859,12 +10205,8 @@ def _steal_record(chat_id, user_id, kind, amount):
 
 
 def _wealth_rank(chat_id, user_id):
-    """(position, total) by wallet balance, ties broken by the smaller id."""
-    with db() as conn:
-        rows = conn.execute(
-            "SELECT user_id FROM economy_wallets WHERE chat_id=? "
-            "ORDER BY balance DESC, user_id ASC", (int(chat_id),)).fetchall()
-    ids = [int(row["user_id"]) for row in rows]
+    """(position, total) by balance inside this group, from the person's account."""
+    ids = [int(row["user_id"]) for row in _group_wallets(chat_id)]
     if int(user_id) not in ids:
         return len(ids) + 1, len(ids) + 1
     return ids.index(int(user_id)) + 1, len(ids)
@@ -9908,9 +10250,9 @@ def _b5_help(message, en):
     rows = command_help_rows(en)
 
     rows.append("")
-    rows.append("ف · فلوس @عضو · اس/تس · ح/تح · رت · مت · مم · ند · حو · اغ · اق"
+    rows.append("ف · فلوس @عضو · اس/تس · تح · رت · مت · مم · ند · حو · اغ · اق"
                 if not en else
-                "ف · فلوس @member · اس/تس · ح/تح · رت · مت · مم · ند · حو · اغ · اق")
+                "ف · فلوس @member · اس/تس · تح · رت · مت · مم · ند · حو · اغ · اق")
     send_reply(message, ui_card(_b5_text(user_id, "help", en=en), rows,
                                 footer=joud_signature(message.chat.id)))
 
@@ -10004,7 +10346,7 @@ def _account_issue(message, bank, card, en):
         cursor = conn.execute(
             "INSERT OR IGNORE INTO b5_accounts(chat_id,user_id,bank,card_type,number,created_at) "
             "VALUES(?,?,?,?,?,?)",
-            (int(chat_id), int(user_id), bank, card, number, _b5_join_stamp()))
+            (ACCOUNT_CHAT, int(user_id), bank, card, number, _b5_join_stamp()))
         created = cursor.rowcount == 1
     if not created:
         row = _account_row(chat_id, user_id) or {"bank": bank, "number": number}
@@ -10172,7 +10514,7 @@ B6_COPY = {
     "fiat_owner": ("سعر الصرف بيتغيّر من مالك المجموعة.", "The exchange rate is the group owner's to set."),
     "fiat_set_usage": ("اكتب: سعر الدولار 50", "Send: سعر الدولار 50"),
     "ranks": ("📊 عدد الرتب", "📊 Rank counts"),
-    "ranks_row": ("{role}: <b>{count}</b> — مرفوع فيهم <b>{promoted}</b>",
+    "ranks_row": ("{role}: <b>{count}</b> ↢ مرفوع فيهم <b>{promoted}</b>",
                   "{role}: <b>{count}</b> — <b>{promoted}</b> promoted"),
     "ranks_empty": ("ما فيه رتب متعينة إلى الحين.", "No ranks assigned yet."),
     "ranks_admin": ("عدد الرتب للمشرفين.", "Rank counts are for the administrators."),
@@ -10301,8 +10643,10 @@ def b6_rank_counts(message, en):
         rows = conn.execute("SELECT role, COUNT(*) AS count FROM group_roles WHERE chat_id=? "
                             "GROUP BY role ORDER BY count DESC", (int(chat_id),)).fetchall()
         promoted = conn.execute(
-            "SELECT COUNT(*) AS count FROM community_members WHERE chat_id=? AND points>0",
-            (int(chat_id),)).fetchone()
+            "SELECT COUNT(*) AS count FROM community_members p "
+            "JOIN known_group_users k ON k.user_id = p.user_id AND k.chat_id=? "
+            "WHERE p.chat_id=? AND p.points>0",
+            (int(chat_id), ACCOUNT_CHAT)).fetchone()
     if not rows:
         send_reply(message, ui_card(b6_text(user_id, "ranks", en=en),
                                     [b6_text(user_id, "ranks_empty", en=en)]))
@@ -10610,7 +10954,7 @@ B7_COPY = {
                            "❌ Your raid on <b>{target}</b> failed; you lost {gold}."),
     "castle_top_empty": ("ما فيه قلاع. ابدأ بـ: بناء قلعة «اسم».",
                          "No castles yet. Start with: بناء قلعة <name>."),
-    "castle_top_row": ("{index}. {name} — قوة <b>{power}</b>", "{index}. {name} — power <b>{power}</b>"),
+    "castle_top_row": ("{index}. {name} ↢ قوة <b>{power}</b>", "{index}. {name} ↢ power <b>{power}</b>"),
 }
 
 CASTLE_FEE = 2000
@@ -11197,9 +11541,11 @@ def challenge_answer(message, text_value, en):
     with db() as conn:
         conn.execute("INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) "
                      "VALUES(?,?,?,?)", (int(chat_id), int(user_id), _b5_join_stamp(), _b5_join_stamp()))
+        conn.execute("INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) "
+                     "VALUES(?,?,?,?)", (ACCOUNT_CHAT, int(user_id), _b5_join_stamp(), _b5_join_stamp()))
         conn.execute("UPDATE community_members SET points=points+?,updated_at=? "
                      "WHERE chat_id=? AND user_id=?",
-                     (CHALLENGE_POINTS, _b5_join_stamp(), int(chat_id), int(user_id)))
+                     (CHALLENGE_POINTS, _b5_join_stamp(), ACCOUNT_CHAT, int(user_id)))
     return True
 
 
@@ -11333,7 +11679,7 @@ B9_COPY = {
     "cup_joined": ("✅ دخلت الكأس بقوة هجوم {value}.", "✅ You joined the cup with attack strength {value}."),
     "cup_join_none": ("ظبط تشكيلتك الأول: ضع تشكيله", "Set your lineup first: ضع تشكيله"),
     "cup_top_empty": ("ما فيه حد في الكأس إلى الحين.", "Nobody is in the cup yet."),
-    "cup_top_row": ("{index}. {name} — هجوم {value}", "{index}. {name} — attack {value}"),
+    "cup_top_row": ("{index}. {name} ↢ هجوم {value}", "{index}. {name} ↢ attack {value}"),
     "cup_train_usage": ("اكتب: تمرين الهجوم — أو تمرين الدفاع. التكلفة {cost}.",
                         "Send: تمرين الهجوم — or تمرين الدفاع. The cost is {cost}."),
     "cup_train_done": ("✅ {part} صار {value}.", "✅ {part} is now {value}."),
@@ -11346,7 +11692,7 @@ B9_COPY = {
     "cup_challenge_lose": ("❌ خسرت من <b>{target}</b> ودفعت {prize}.", "❌ You lost to <b>{target}</b> and paid {prize}."),
     "cup_legends_empty": ("ما فيه أساطير إلى الحين. اكسب مباراة في الكأس.",
                           "No legends yet. Win a cup match."),
-    "cup_legend_row": ("{index}. {name} — مهارة {skill}", "{index}. {name} — skill {skill}"),
+    "cup_legend_row": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
     "cup_legends": ("🌟 اساطيري", "🌟 My legends"),
 }
 
@@ -11855,8 +12201,8 @@ BATCH2_COPY = {
     "marriage_card_title": ("💍 زواجك", "💍 Your marriage"),
     "marriage_card_none": ("ما متجوز. اكتب: زواج الاولى «المهر» رد على رسالة العضو.",
                            'Not married. Type "زواج الاولى <mahr>" as a reply to the member.'),
-    "marriage_row_wife": ("{ordinal}: {name} — مهر {mahr}", "{ordinal}: {name} — mahr {mahr}"),
-    "marriage_row_husband": ("جوزك: {name} — مهر {mahr}", "Your husband: {name} — mahr {mahr}"),
+    "marriage_row_wife": ("{ordinal}: {name} ↢ مهر {mahr}", "{ordinal}: {name} ↢ mahr {mahr}"),
+    "marriage_row_husband": ("جوزك: {name} ↢ مهر {mahr}", "Your husband: {name} ↢ mahr {mahr}"),
     "marriage_card_footer": ("الطلاق: طلاق الاولى · كل الزوجات: طلاق زوجاتي · المهر بيتدفع من المحفظة.",
                              'Divorce: "طلاق الاولى" · all wives: "طلاق زوجاتي" · the mahr comes from the wallet.'),
     "wives_empty": ("ما فيه زوجات عندك.", "You have no wives."),
@@ -11872,7 +12218,7 @@ BATCH2_COPY = {
     "top_married_title": ("💞 توب المتزوجين", "🏆 Most married members"),
     "top_married_empty": ("ما فيه جواز في المجموعة هذي إلى الحين. اكتب: زواج الاولى «المهر»",
                           'No marriages here yet. Type "زواج الاولى <mahr>".'),
-    "top_married_row": ("{index}. {name} — أول زواج {date}", "{index}. {name} — first marriage {date}"),
+    "top_married_row": ("{index}. {name} ↢ أول زواج {date}", "{index}. {name} ↢ first marriage {date}"),
     "top_married_footer": ("الترتيب يحسب الزوجة الأولى بس: اللي معاه أربع زوجات يتحسب مرة واحدة.",
                            "The ranking counts the first wife only: a member with four wives counts once."),
     "clear_married_ok": ("🗑️ <b>مسحت بيانات الزواج</b>\nالزواج اللي انشال: {count}\nالمهور ما رجعت لحد.",
@@ -11901,7 +12247,7 @@ BATCH2_COPY = {
                           "📤 <b>Withdrawal</b>\nYou took <b>{amount}</b> out of the vault.\nVault: <b>{vault}</b>\nWallet: <b>{balance}</b>"),
     "vault_card_title": ("🔐 خزنتك", "🔐 Your vault"),
     "vault_row_balance": ("الرصيد: <b>{amount}</b>", "Balance: <b>{amount}</b>"),
-    "vault_row_code": ("الكود: محفوظ ومشفر — ما بيتعرض ولا بيتكتب.", "Code: stored hashed — never shown and never written."),
+    "vault_row_code": ("الكود: محفوظ ومشفر ↢ ما بيتعرض ولا بيتكتب.", "Code: stored hashed ↢ never shown and never written."),
     "vault_row_since": ("من: {date}", "Since: {date}"),
     "vault_card_footer": ("ايداع «المبلغ» · سحب «المبلغ» · مسح خزنتي · سرقة خزنته بالرد على عضو",
                           'ايداع <amount> · سحب <amount> · مسح خزنتي · سرقة خزنته as a reply to a member'),
@@ -11975,7 +12321,7 @@ BATCH2_COPY.update({
     "event_hidden_off": ("👁️ <b>النتائج ظاهرة</b>\nالأرقام تظهر في المجموعة مرة ثانية.",
                          "👁️ <b>Results are visible</b>\nThe numbers show in the group again."),
     "event_board_title": ("🏁 نتائج فعالية {name}", "📊 Results of {name}"),
-    "event_board_row": ("{index}. {name} — <b>{points}</b>", "{index}. {name} — <b>{points}</b>"),
+    "event_board_row": ("{index}. {name} ↢ <b>{points}</b>", "{index}. {name} ↢ <b>{points}</b>"),
     "event_board_empty": ("محدش سجل نقاط إلى الحين.", "Nobody has scored yet."),
     "event_board_hidden": ("🙈 النتائج مخفية بأمر الإدارة.", "🙈 The results are hidden by the administrators."),
     "event_board_none": ("ما فيه فعاليه في المجموعة هذي. ابدأ واحدة بـ: فعاليه",
@@ -12627,7 +12973,7 @@ def _vault_get(chat_id, user_id):
     with db() as conn:
         row = conn.execute(
             "SELECT balance,code_hash,created_at FROM member_vaults WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
     return dict(row) if row else None
 
@@ -12658,13 +13004,13 @@ def _vault_add(chat_id, user_id, amount):
     with db() as conn:
         cursor = conn.execute(
             "UPDATE member_vaults SET balance=balance+?,updated_at=? WHERE chat_id=? AND user_id=?",
-            (amount, _b2_stamp(), int(chat_id), int(user_id)),
+            (amount, _b2_stamp(), ACCOUNT_CHAT, int(user_id)),
         )
         if cursor.rowcount != 1:
             return None
         row = conn.execute(
             "SELECT balance FROM member_vaults WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
     return int(row["balance"]) if row else None
 
@@ -12681,7 +13027,7 @@ def _vault_take(chat_id, user_id, amount):
     with db() as conn:
         row = conn.execute(
             "SELECT balance FROM member_vaults WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
         if row is None:
             return 0, None
@@ -12692,13 +13038,13 @@ def _vault_take(chat_id, user_id, amount):
         cursor = conn.execute(
             "UPDATE member_vaults SET balance=balance-?,updated_at=? "
             "WHERE chat_id=? AND user_id=? AND balance>=?",
-            (take, _b2_stamp(), int(chat_id), int(user_id), take),
+            (take, _b2_stamp(), ACCOUNT_CHAT, int(user_id), take),
         )
         if cursor.rowcount != 1:
             return 0, balance
         fresh = conn.execute(
             "SELECT balance FROM member_vaults WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
     return take, (int(fresh["balance"]) if fresh else balance - take)
 
@@ -12731,7 +13077,7 @@ def _vault_buy(message, rest, en):
         cursor = conn.execute(
             "INSERT OR IGNORE INTO member_vaults(chat_id,user_id,balance,code_hash,created_at,updated_at) "
             "VALUES(?,?,?,?,?,?)",
-            (int(chat_id), int(user_id), 0, _vault_hash(code), now, now),
+            (ACCOUNT_CHAT, int(user_id), 0, _vault_hash(code), now, now),
         )
         bought = cursor.rowcount == 1
     if not bought:
@@ -12837,19 +13183,19 @@ def _vault_delete(message, en):
     with db() as conn:
         row = conn.execute(
             "SELECT balance FROM member_vaults WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
         amount = int(row["balance"]) if row else 0
         conn.execute("DELETE FROM member_vaults WHERE chat_id=? AND user_id=?",
-                     (int(chat_id), int(user_id)))
+                     (ACCOUNT_CHAT, int(user_id)))
         if amount > 0:
             conn.execute(
                 "UPDATE economy_wallets SET balance=balance+?,updated_at=? WHERE chat_id=? AND user_id=?",
-                (amount, _b2_stamp(), int(chat_id), int(user_id)),
+                (amount, _b2_stamp(), ACCOUNT_CHAT, int(user_id)),
             )
         fresh = conn.execute(
             "SELECT balance FROM economy_wallets WHERE chat_id=? AND user_id=?",
-            (int(chat_id), int(user_id)),
+            (ACCOUNT_CHAT, int(user_id)),
         ).fetchone()
     if amount <= 0:
         send_reply(message, _b2_text(user_id, "vault_delete_empty", en=en))
@@ -14256,7 +14602,7 @@ CONTROL_COPY = {
     "lock_removed": ("🔓 الأمر <b>{command}</b> رجع متاح للكل.", "🔓 <b>{command}</b> is open to everyone again."),
     "lock_missing": ("ما فيه قفل على الأمر هذا.", "That command is not locked."),
     "lock_list_title": ("🔒 الأوامر المقفولة", "🔒 Locked commands"),
-    "lock_list_row": ("{index}. {command} — {role} وفوق", "{index}. {command} — {role} and above"),
+    "lock_list_row": ("{index}. {command} ↢ {role} وفوق", "{index}. {command} ↢ {role} and above"),
     "lock_list_empty": ("ما فيه أوامر مقفولة.", "No commands are locked."),
     "lock_list_cleared": ("🗑️ انشال القفل عن {count} أمر.", "🗑️ Unlocked {count} commands."),
     "lock_refused": ("🔒 الأمر <b>{command}</b> مقفول على رتبة <b>{role}</b> وفوق، ورتبتك <b>{mine}</b>.",
@@ -14288,7 +14634,7 @@ CONTROL_COPY = {
     "report_sent": ("✅ البلاغ وصل. شكرًا إنك ساعدت في تنظيم المجموعة.",
                     "✅ The report was sent. Thanks for helping keep the group tidy."),
     "report_alert_title": ("🚨 بلاغ جديد", "🚩 New report"),
-    "report_alert_row_member": ("العضو: <b>{name}</b> — <code>{account_id}</code>",
+    "report_alert_row_member": ("العضو: <b>{name}</b> ↢ <code>{account_id}</code>",
                                 "Member: <b>{name}</b> — <code>{account_id}</code>"),
     "report_alert_row_reporter": ("المُبلّغ: {name}", "Reported by: {name}"),
     "report_alert_row_count": ("بلاغات اليوم على العضو: <b>{count}/{threshold}</b>",
@@ -15823,7 +16169,7 @@ BATCH4_COPY = {
                     "The exemption list is full (<b>{limit}</b> members). Remove one first."),
     "exempt_empty": ("ما فيه أعضاء مستثنين من التنظيف.", "No member is exempt from the cleaner."),
     "exempt_title": ("✅ المستثنون من التنظيف", "🧹 Exempt from the cleaner"),
-    "exempt_row": ("{index}. {name} — <code>{account_id}</code>",
+    "exempt_row": ("{index}. {name} ↢ <code>{account_id}</code>",
                    "{index}. {name} — <code>{account_id}</code>"),
     "exempt_cleared": ("🧹 استثناءات التنظيف اتسمحت كلها ({count}).",
                        "🧹 Every cleaner exemption was cleared ({count})."),
@@ -16367,7 +16713,7 @@ BATCH4_COPY.update({
     "backup_empty": ("ما فيه أساسي مضاف في المجموعة هذي. مالك المجموعة بس هو اللي عنده كل الصلاحيات.",
                      "No backup owner is set in this group. Only the group owner has every right."),
     "backup_title": ("🛡️ الأساسي", "👑 Backup owners"),
-    "backup_row": ("{index}. {name} — <code>{account_id}</code>", "{index}. {name} — <code>{account_id}</code>"),
+    "backup_row": ("{index}. {name} ↢ <code>{account_id}</code>", "{index}. {name} ↢ <code>{account_id}</code>"),
     "backup_footer": ("الأساسي بيقدر يستخدم أوامر المالك كلها. للتنزيل: تنزيل اساسي @حسابه",
                       "A backup owner may use every owner command. To remove: تنزيل اساسي @account"),
     # ── copying another group's protection settings ──
@@ -16946,6 +17292,11 @@ def _b4_whisper(message, rest, en):
         send_reply(message, _b4_text(user_id, "whisper_closed", en=en))
         return
     reply = getattr(message, "reply_to_message", None)
+    if reply is not None and not " ".join(rest).strip():
+        # «همس» on its own means "send that message to me privately": it works on
+        # any message, the bot's included, so it is decided before the author check.
+        _b4_whisper_pick(message, reply, en)
+        return
     target_user = getattr(reply, "from_user", None) if reply else None
     if target_user is None or getattr(target_user, "is_bot", False):
         send_reply(message, _b4_text(user_id, "whisper_usage", en=en))
@@ -16977,6 +17328,83 @@ def _b4_whisper(message, rest, en):
         return
     send_reply(message, _b4_text(user_id, "whisper_sent", en=en,
                                  name=_b4_member(chat_id, target)))
+
+
+# ── همس بلا كلام: رسالة في المجموعة تتبعت لصاحبها في الخاص بزرار ──
+WHISPER_DM_TTL = 6 * 60 * 60
+_WHISPER_DM = {}
+_WHISPER_DM_LOCK = threading.RLock()
+
+
+def _whisper_dm_body(reply):
+    """The readable text of a message someone wants whispered to themselves."""
+    text_value = (getattr(reply, "text", None) or getattr(reply, "caption", None) or "").strip()
+    if not text_value:
+        kind = "رسالة بدون نص" if getattr(reply, "content_type", "") else "رسالة"
+        text_value = kind
+    return text_value[:3000]
+
+
+def _whisper_dm_store(chat_id, reply):
+    token = secrets.token_urlsafe(6)
+    now = time.time()
+    with _WHISPER_DM_LOCK:
+        for old_token, item in list(_WHISPER_DM.items()):
+            if now - float(item.get("at", 0)) > WHISPER_DM_TTL:
+                _WHISPER_DM.pop(old_token, None)
+        _WHISPER_DM[token] = {"chat": int(chat_id), "body": _whisper_dm_body(reply),
+                              "at": now}
+    return token
+
+
+def _b4_whisper_pick(message, reply, en):
+    """همس alone on a reply: offer a button that delivers that message privately."""
+    user_id = int(message.from_user.id)
+    token = _whisper_dm_store(message.chat.id, reply)
+    excerpt = _whisper_dm_body(reply).replace("\n", " ")
+    if len(excerpt) > 60:
+        excerpt = excerpt[:59] + "…"
+    author = getattr(reply, "from_user", None)
+    name = esc(ui_member_name(message.chat.id, author.id) or str(author.id)) if author else "—"
+    kb = types.InlineKeyboardMarkup()
+    kb.add(_btn("Send it to my DM" if en else "أرسله لي الخاص",
+                callback_data="whisper:dm:" + token, style=BTN_STYLE_PRIMARY))
+    bot.reply_to(message, ui_card("Whisper" if en else "همس",
+                                  [("Member \u21a2 " if en else "العضو \u21a2 ") + name,
+                                   ("Message \u21a2 " if en else "الرسالة \u21a2 ") + esc(excerpt)]),
+                 reply_markup=kb, disable_web_page_preview=True)
+
+
+@bot.callback_query_handler(func=lambda c: bool(c.data and c.data.startswith("whisper:dm:")))
+def whisper_dm_callback(call):
+    token = call.data.split(":", 2)[2] if call.data.count(":") >= 2 else ""
+    with _WHISPER_DM_LOCK:
+        item = _WHISPER_DM.get(token)
+    if not item or time.time() - float(item.get("at", 0)) > WHISPER_DM_TTL:
+        bot.answer_callback_query(call.id, "انتهت صلاحية الهمسة، اطلبها من جديد.", show_alert=True)
+        return
+    try:
+        bot.send_message(call.from_user.id,
+                         ui_card("همس", ["الرسالة \u21a2 " + esc(item["body"])]),
+                         disable_web_page_preview=True)
+        bot.answer_callback_query(call.id, "أرسلتها لك في الخاص.")
+    except Exception:
+        logger.debug("Could not deliver a whisper DM", exc_info=True)
+        try:
+            username = (bot.get_me().username or "").strip()
+            markup = None
+            if username:
+                markup = types.InlineKeyboardMarkup()
+                markup.add(types.InlineKeyboardButton(
+                    "افتح الخاص", url="https://t.me/" + username + "?start=start"))
+            bot.answer_callback_query(call.id, "افتح محادثة جود في الخاص مرة واحدة، وبعدها أقدر أرسلها لك.",
+                                      show_alert=True)
+            if markup is not None:
+                bot.send_message(call.message.chat.id,
+                                 "اضغط الزر وافتح الخاص، وبعدها اضغط «أرسله لي الخاص» مرة ثانية.",
+                                 reply_markup=markup)
+        except Exception:
+            logger.debug("Could not offer the private-chat link", exc_info=True)
 
 
 # ── كيبورد: a personal keyboard of command buttons ──
@@ -17768,7 +18196,7 @@ def _batch4_command(text_value):
         return ("whisper_off", [])
     if normalized in _B4_WHISPER_SHOW:
         return ("whisper_show", [])
-    if head == "اهمس":
+    if head in {"اهمس", "همس", "همسه", "همسة"}:
         return ("whisper", raw[1:])
     if normalized in _B4_KEYBOARD_CLEAR:
         return ("keyboard_clear", [])
@@ -18042,7 +18470,7 @@ BATCH3_COPY = {
     "report_actor_unknown": ("غير معروف", "unknown"),
     "report_warns": ("الإنذارات: <b>{count}/{limit}</b>", "Warnings: <b>{count}/{limit}</b>"),
     "report_total": ("القيود المسجلة: <b>{count}</b>", "Restrictions on record: <b>{count}</b>"),
-    "report_row": ("{index}. <b>{action}</b> — {actor}\n{when}",
+    "report_row": ("{index}. <b>{action}</b> ↢ {actor}\n{when}",
                    "{index}. <b>{action}</b> — {actor}\n{when}"),
     "report_reason": ("السبب: {reason}", "Reason: {reason}"),
     "report_link": ("الرسالة: {link}", "Message: {link}"),
@@ -18186,7 +18614,7 @@ BATCH3_COPY.update({
                      "🎮 <b>Games no longer count</b>\nPlaying adds nothing to the interaction count; ordinary messages still count."),
     "interactors_title": ("👥 المتفاعلون", "📈 Interactors"),
     "interactors_empty": ("ما فيه تفاعل مسجل إلى الحين في المجموعة.", "No interaction is on record in this group yet."),
-    "interactors_row": ("{index}. {name} — <b>{count}</b>", "{index}. {name} — <b>{count}</b>"),
+    "interactors_row": ("{index}. {name} ↢ <b>{count}</b>", "{index}. {name} ↢ <b>{count}</b>"),
     "interactors_footer": ("التفاعل يتحسب من الرسائل واللعب. للتصفير: تصفير المتفاعلين",
                            "Interaction counts messages and play. To reset: تصفير المتفاعلين"),
     "interaction_state": ("📈 تفاعل الألعاب: <b>{games}</b> · منشن التفاعل: <b>{mention}</b>",
@@ -18342,7 +18770,7 @@ def _b3_report(message, rest, en):
         card_rows.append("")
         card_rows.append(_b3_text(
             user_id, "report_row", en=en, index=index, action=esc(row["action"]),
-            actor=_b3_mention(chat_id, int(row["actor_id"] or 0), en) if row["actor_id"]
+            actor=_b3_plain(chat_id, int(row["actor_id"] or 0), en) if row["actor_id"]
             else _b3_text(user_id, "report_actor_unknown", en=en),
             when=_b3_when(row["created_at"])))
         reason = str(row["reason"] or "").strip() or str(row["details"] or "").strip()
@@ -18357,7 +18785,7 @@ def _b3_report(message, rest, en):
     card_rows.append(_b3_text(user_id, "report_footer", en=en, limit=B3_REPORT_LIMIT))
     send_reply(message, ui_card(
         _b3_text(user_id, "report_title", en=en,
-                 name=_b3_mention(chat_id, int(target), en)), card_rows),
+                 name=_b3_plain(chat_id, int(target), en)), card_rows),
         preserve_html=True)
 
 
@@ -18451,7 +18879,7 @@ def _b3_reveal(message, kind, en):
     author = getattr(reply, "from_user", None)
     if author is not None and getattr(author, "id", None):
         card_rows.append(_b3_text(user_id, "reveal_owner", en=en,
-                                  name=_b3_mention(chat_id, int(author.id), en)))
+                                  name=_b3_plain(chat_id, int(author.id), en)))
     try:
         when = datetime.fromtimestamp(int(getattr(reply, "date", 0) or 0), timezone.utc)
         card_rows.append(_b3_text(
@@ -18500,8 +18928,11 @@ def _b3_admin_activity(message, rest, en):
             "SELECT action,COUNT(*) AS n FROM mod_log WHERE chat_id=? AND actor_id=? "
             "GROUP BY action ORDER BY n DESC LIMIT 5", (chat_id, target)).fetchall()
         member = conn.execute(
-            "SELECT message_count,points,last_active FROM community_members "
+            "SELECT message_count,last_active FROM community_members "
             "WHERE chat_id=? AND user_id=?", (chat_id, target)).fetchone()
+        points_row = conn.execute(
+            "SELECT points FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, target)).fetchone()
         interaction = conn.execute(
             "SELECT count,last_at FROM b3_interaction WHERE chat_id=? AND user_id=?",
             (chat_id, target)).fetchone()
@@ -18520,7 +18951,7 @@ def _b3_admin_activity(message, rest, en):
         _b3_text(user_id, "activity_state", en=en, state=state_text),
     ]
     messages = int(member["message_count"]) if member else 0
-    points = int(member["points"]) if member else 0
+    points = int(points_row["points"]) if points_row else 0
     card_rows.append(_b3_text(user_id, "activity_messages", en=en, count=messages))
     last_seen = (member["last_active"] if member else "") or (interaction["last_at"] if interaction else "")
     card_rows.append(_b3_text(user_id, "activity_last_seen", en=en,
@@ -18541,7 +18972,7 @@ def _b3_admin_activity(message, rest, en):
         card_rows.append(_b3_text(user_id, "activity_none", en=en))
     send_reply(message, ui_card(
         _b3_text(user_id, "activity_title", en=en,
-                 name=_b3_mention(chat_id, target, en)), card_rows), preserve_html=True)
+                 name=_b3_plain(chat_id, target, en)), card_rows), preserve_html=True)
 
 
 # ── the stored cards: perfect member / perfect admin ──
@@ -19318,8 +19749,11 @@ def _b3_member_card(message, rest, en):
             "SELECT username FROM known_group_users WHERE chat_id=? AND user_id=?",
             (chat_id, target_id)).fetchone()
         community = conn.execute(
-            "SELECT points,message_count FROM community_members WHERE chat_id=? AND user_id=?",
+            "SELECT message_count FROM community_members WHERE chat_id=? AND user_id=?",
             (chat_id, target_id)).fetchone()
+        points_row = conn.execute(
+            "SELECT points FROM community_members WHERE chat_id=? AND user_id=?",
+            (ACCOUNT_CHAT, target_id)).fetchone()
     name = esc(ui_member_name(chat_id, target_id, "")) or ("Unknown member" if en else "عضو غير معروف")
     username = (known["username"] if known and known["username"] else "")
     if username:
@@ -19327,17 +19761,34 @@ def _b3_member_card(message, rest, en):
     else:
         shown_username = "none" if en else "لا يوجد"
     joined = _b3_join_date(chat_id, target_id) or ("unknown" if en else "غير معروف")
+    telegram_state = member_status(chat_id, target_id) or ""
+    try:
+        muted_now = bool(_member_is_already_muted(chat_id, target_id))
+    except Exception:
+        muted_now = False
+    if telegram_state == "kicked":
+        shown_state = "Banned" if en else "محظور"
+    elif telegram_state == "left":
+        shown_state = "Left" if en else "غادر"
+    elif muted_now:
+        shown_state = "Muted" if en else "مكتوم"
+    elif telegram_state == "restricted":
+        shown_state = "Restricted" if en else "مقيّد"
+    else:
+        shown_state = "Active" if en else "سليم"
     rows = [
         ("Name" if en else "الاسم") + f" \u21a2 {name}",
         ("Username" if en else "المعرف") + f" \u21a2 {shown_username}",
         ("ID" if en else "الآيدي") + f" \u21a2 {int(target_id)}",
+        ("State" if en else "الحالة") + f" \u21a2 {shown_state}",
         ("Role" if en else "الرتبة") + f" \u21a2 {esc(role_title(get_role(chat_id, target_id), en))}",
         ("Warnings" if en else "الإنذارات")
         + f" \u21a2 {get_warnings(chat_id, target_id)}/{warning_limit(chat_id)}",
         ("Joined" if en else "تاريخ الدخول") + f" \u21a2 {joined}",
         ("Messages" if en else "عدد الرسائل")
         + f" \u21a2 {int(community['message_count']) if community else 0}",
-        ("Points" if en else "النقاط") + f" \u21a2 {int(community['points']) if community else 0}",
+        ("Points" if en else "النقاط")
+        + f" \u21a2 {int(points_row['points']) if points_row else 0}",
     ]
     send_reply(message, ui_card("Member card" if en else "بطاقة العضو", rows))
 
@@ -19629,11 +20080,11 @@ def list_roles(message):
     ):
         if role == "member":
             continue
-        rows.append(f"• <b>{esc(role_title(role, en))}</b> — {esc(role_capability(role, en))}")
-    footer = ("The owner is the real creator of the group in Telegram, and a higher rank cannot be changed by a lower or equal one."
+        rows.append(f"{esc(role_title(role, en))} ↢ {esc(role_capability(role, en))}")
+    footer = ("Note ↢ the owner is the group's real creator in Telegram, and a higher rank is never changed by a lower or equal one"
               if en else
-              "المالك هو منشئ المجموعة الحقيقي في Telegram، والرتب الأعلى ما تتعدل من رتبة أدنى أو مساوية.")
-    send_reply(message, ui_card("Joud roles" if en else "🏅 رتب جود", rows, footer))
+              "ملاحظة ↢ المالك هو منشئ المجموعة الحقيقي في Telegram، والرتب الأعلى ما تتعدل من رتبة أدنى أو مساوية")
+    send_reply(message, ui_card("Joud roles" if en else "رتب جود", rows, footer))
 
 
 @bot.message_handler(commands=["setrole"])
@@ -20282,9 +20733,16 @@ _ADMIN_COMMAND_PATTERNS = (
     (r"(?:قيده|تقييده|تقييد|restrict)", "restrict", "تقييد العضو"),
     (r"(?:انذر|انذار|تحذير|حذر|حذره|اديله\s+انذار|اديه\s+انذار|اديه\s+تحذير|"
      r"اعطه\s+انذار|اعمله\s+انذار|اعمل\s+تحذير|warn)", "warn", "إضافة إنذار"),
-    (r"(?:شيل\s+الانذارات|امسح\s+الانذارات|صفر\s+الانذارات|شيل\s+كل\s+الانذارات|"
-     r"امسح\s+كل\s+الانذارات|clear\s+warns)", "clearwarns", "تصفير الإنذارات"),
+    (r"(?:تصفير\s+الانذارات|تصفير\s+انذارات|تصفير\s+كل\s+الانذارات|شيل\s+الانذارات|"
+     r"امسح\s+الانذارات|صفر\s+الانذارات|شيل\s+كل\s+الانذارات|امسح\s+كل\s+الانذارات|"
+     r"clear\s+warns)", "clearwarns", "تصفير الإنذارات"),
 )
+
+# A reply already names the target, so a tail after the verb is that action's
+# reason for every verb that can carry one — not only the three the group can
+# require one for. «طرد وسخ» and «انذار سبام» are reasons too, never a name.
+_ADMIN_REPLY_REASON_ACTIONS = B3_REASON_ACTIONS | frozenset(
+    {"kick", "warn", "clearwarns", "unmute", "unban"})
 
 
 # A negation is resolved before any positive pattern is tried: "فك الحظر"
@@ -20334,7 +20792,24 @@ def _detect_negated_admin_action(text):
     return None
 
 
-def _detect_natural_admin_action(text, chat_id=None):
+def _admin_negated_reason(text, is_reply):
+    """The reason typed after a negated verb («فك الكتم وسخ»), or "".
+
+    A reply already names the member, so the words after the verb and its
+    action word are the reason, exactly as they are for the positive verbs.
+    """
+    if not is_reply:
+        return ""
+    parts = _strip_command_affixes(_normalize_ai_text(text).strip(" .!؟?،؛:")).split()
+    words = [word for word in parts[1:]
+             if word not in {"عن", "من", "على", "العضو", "عضو", "هذا", "هذه"}]
+    tail = words[1:]
+    if not tail:
+        return ""
+    return _b3_original_tail(text, len(tail)) or " ".join(tail)
+
+
+def _detect_natural_admin_action(text, chat_id=None, is_reply=False):
     """(action, label, role, reason) for one member action, or None.
 
     The command has to be the whole message: "كتم"، "احظر @name"، "طرد 12345".
@@ -20358,10 +20833,15 @@ def _detect_natural_admin_action(text, chat_id=None):
         role = ROLE_ALIASES.get(raw) or ROLE_ALIASES.get(raw.rstrip("ه"))
         if role and role not in ("owner", "cofounder", "sudo", "muted", "free", "member"):
             return "promote", "ترقية عضو", role, ""
+    # A rank reset is asked for with a negation word too ("شيل رتبته"), so it
+    # is decided before the negation table can swallow it.
+    if re.fullmatch(r"(?:شيل|شيلي|ازالة|إزالة|ازيل|أزل|نزّل|نزل|انزل)\s+(?:ال)?رتب(?:ته|تها|ة)"
+                    r"(?:\s+(?:عضو|لعضو|الى\s+عضو|إلى\s+عضو))?", t, re.I):
+        return "setrole", "إعادة العضو إلى رتبة عضو", "member", ""
     # Negations first, and never fall through to the positive patterns below.
     negated = _detect_negated_admin_action(text)
     if negated is not None:
-        return negated[0], negated[1], None, ""
+        return negated[0], negated[1], None, _admin_negated_reason(text, is_reply)
     if t.split()[0] in NEGATION_VERBS or t.split()[0] in NEGATED_SINGLE_WORDS:
         # A negation the table does not recognise must not become a positive
         # action: the admin asked to undo something, so do nothing instead.
@@ -20375,6 +20855,17 @@ def _detect_natural_admin_action(text, chat_id=None):
         if match and match.group("reason"):
             found = match.group("reason").strip()
             return action, label, None, (_b3_original_tail(text, len(found.split())) or found)
+    if is_reply:
+        # A reply already names the target, so anything after the verb is the
+        # reason even when the group does not require one: "كتم وسخ"، "طرد وسخ".
+        for pattern, action, label in _ADMIN_COMMAND_PATTERNS:
+            if action not in _ADMIN_REPLY_REASON_ACTIONS:
+                continue
+            match = re.fullmatch(pattern + r"\s+(?P<reason>.+)", t, re.I)
+            if match:
+                found = (match.group("reason") or "").strip()
+                if found:
+                    return action, label, None, (_b3_original_tail(text, len(found.split())) or found)
     if chat_id is not None and _b3_reasons_required(chat_id):
         for pattern, action, label in _ADMIN_COMMAND_PATTERNS:
             if action not in B3_REASON_ACTIONS:
@@ -20523,20 +21014,32 @@ def _admin_action_callback(call):
             details = ""
         if action == "unmute" and already_unmuted:
             action_label = "التحقق من حالة الكتم"
-            action_result_note = "\nالعضو غير مكتوم بالفعل؛ لم تتغير أي صلاحية."
+            action_result_note = ""   # done_text below already says it; appending repeated the line
         if already_muted:
-            action_result_note = ("\nThat member is already muted; nothing was changed."
-                                  if user_language(call.from_user.id) == "en"
-                                  else "\nالعضو عليه كتم بالفعل؛ ما تغيّر شي.")
+            # The line below replaces the success line instead of following it:
+            # a card that says «تم الكتم» and then «ما تغيّر شي» contradicts itself.
+            action_result_note = ""
         log_action(chat_id, actor, target, action_label, details,
                    message_id=action_message_id, reason=action_reason or details)
         en = user_language(call.from_user.id) == "en"
         if action == "unmute" and already_unmuted:
             done_text = (f"{member_label(chat_id, target)} was already unmuted; no permissions were changed." if en
                          else f"{member_label(chat_id, target)} غير مكتوم بالفعل؛ لم أغيّر أي صلاحية.")
+        elif already_muted:
+            done_text = ("That member is already muted; nothing was changed." if en
+                         else "العضو عليه كتم بالفعل؛ ما تغيّر شي.")
         else:
-            done_text = (f"✅ {esc(action_label)} completed for {member_label(chat_id, target)}." if en
-                     else f"✅ تم تنفيذ {esc(action_label)} بنجاح على {member_label(chat_id, target)}.")
+            # A result card in the agreed shape: the action as the title, then the
+            # member, the reason the admin typed, and any note the action produced.
+            card_rows = [("Member \u21a2 " if en else "العضو \u21a2 ")
+                         + esc(ui_member_name(chat_id, target) or str(int(target)))]
+            if action_reason:
+                card_rows.append(("Reason \u21a2 " if en else "السبب \u21a2 ") + esc(action_reason))
+            note_text = str(action_result_note or "").strip()
+            if note_text:
+                card_rows.append(note_text)
+            done_text = ui_card(esc(action_label), card_rows)
+            action_result_note = ""
         done_text += action_result_note
         bot.edit_message_text(done_text, chat_id, item["message"], parse_mode="HTML")
     except Exception as exc:
@@ -22335,9 +22838,9 @@ def portal_start_text(user_id):
     """Welcoming entry point for the private Joud workspace selector."""
     if user_language(user_id) == "en":
         return ui_card("جود",
-                       ["A bot for managing Telegram groups.",
-                        "Link and spam protection, warnings, mute and ban, and group rules.",
-                        "Choose a section below."],
+                       ["البوت ↢ لإدارة مجموعات تيليجرام",
+                        "الحماية ↢ روابط وسبام وإنذارات وكتم وحظر وقوانين",
+                        "الأقسام ↢ اختر من تحت"],
                        None, bold_title=True)
     # The owner's approved wording, exactly as he wrote it. It is built here
     # rather than through ui_card because a card strips emoji, and these lines
@@ -26659,9 +27162,9 @@ def _extra_services_callback_impl(call):
             limit_label = ("150 ميجابايت" if TELEGRAM_LOCAL_API_ENABLED else "20 ميجابايت")
             _service_edit(call,
                 ui_card("تحسين جودة الفيديو",
-                        ["ابعت الفيديو كرسالة فيديو أو كمستند.",
-                         "بيتحسّن الإضاءة والألوان، والتشويش بيقل، والوضوح بيزيد بدرجة معتدلة، مع الحفاظ على الأبعاد والصوت قدر الإمكان.",
-                         f"الحد الأقصى: {limit_label}، والمدة 15 دقيقة."],
+                        ["الإرسال ↢ ابعت الفيديو كرسالة فيديو أو كمستند",
+                         "التحسين ↢ إضاءة وألوان أحسن، وتشويش أقل، ووضوح أعلى، مع الحفاظ على الأبعاد والصوت",
+                         f"الحد ↢ {limit_label}، والمدة 15 دقيقة"],
                         "محتاج FFmpeg وFFprobe على الاستضافة. الملف الأصلي ما بيتغيّر."),
                 _service_nav_markup(user_id, "svc:download"))
         else:
@@ -28198,7 +28701,8 @@ def protect_group_messages(message):
             apply_protection_setting(message, *protection_command)
             return
         action_info = (("clearwarns", "تصفير الإنذارات", None, "") if clear_warning_followup
-                       else _detect_natural_admin_action(text, chat_id))
+                       else _detect_natural_admin_action(text, chat_id,
+                                                          is_reply=bool(message.reply_to_message)))
         if action_info and moderator:
             action = action_info[0]
             target_id = None
@@ -28512,7 +29016,22 @@ def ui_member_name(chat_id, user_id, fallback=None):
         logger.debug("Could not read the cached member name", exc_info=True)
     if name:
         return name
-    return str(user_id) if fallback is None else fallback
+    try:
+        person = getattr(bot.get_chat_member(int(chat_id), int(user_id)), "user", None)
+        if person is not None:
+            remember_group_user(chat_id, person)
+            full = " ".join(part for part in (getattr(person, "first_name", "") or "",
+                                              getattr(person, "last_name", "") or "") if part).strip()
+            fetched = full or (("@" + person.username) if getattr(person, "username", None) else "")
+            if fetched:
+                return fetched
+    except Exception:
+        logger.debug("Could not fetch a member name from Telegram", exc_info=True)
+    # A card must never print an empty name: when Telegram gives nothing and
+    # the caller has no label, the id stands in for the name.
+    if fallback is None or not str(fallback).strip():
+        return str(user_id)
+    return str(fallback)
 
 
 def ui_member_label(chat_id, user_id, suffix="", limit=26):
@@ -28866,10 +29385,10 @@ def sentinel_roles_text(chat_id, user_id):
     for role, (_title, _rank) in sorted(ROLE_INFO.items(), key=lambda item: item[1][1], reverse=True):
         if role == "member":
             continue
-        lines.append(f"• <b>{esc(role_title(role, en))}</b> — {esc(role_capability(role, en))}")
-    footer = ("Open a member from the Members page to change their role with buttons."
-              if en else "افتح بطاقة العضو من صفحة الأعضاء لتغيير رتبته بالأزرار.")
-    return ui_card("Roles" if en else "🏅 الرتب", lines, footer)
+        lines.append(f"{esc(role_title(role, en))} ↢ {esc(role_capability(role, en))}")
+    footer = ("Change ↢ open a member from the Members page"
+              if en else "التغيير ↢ افتح بطاقة العضو من صفحة الأعضاء")
+    return ui_card("Roles" if en else "الرتب", lines, footer)
 
 
 def sentinel_roles_markup(user_id):
@@ -29087,23 +29606,6 @@ def command_help_lines(en):
     return lines
 
 
-def telegram_command_menu():
-    """The bot's own command menu, built from the same table.
-
-    Telegram accepts a name up to 32 characters and a description from 3 to 256;
-    anything outside that is skipped here instead of failing the whole call.
-    """
-    menu = []
-    for _key, _titles, items in SLASH_COMMAND_GROUPS:
-        for command, description_ar, _description_en in items:
-            name = command.lstrip("/").lower()
-            if not re.fullmatch(r"[a-z0-9_]{1,32}", name):
-                continue
-            text_value = description_ar.strip()[:256]
-            if len(text_value) < 3:
-                continue
-            menu.append(types.BotCommand(name, text_value))
-    return menu
 
 
 def sentinel_logs_text(chat_id, user_id):
@@ -29402,15 +29904,15 @@ def about_card_text(user_id=None):
     user_id = user_id or 0
     if user_language(user_id) == "en":
         return ui_card("About Joud ⓘ",
-                       ["<i>Advanced Telegram group management and protection</i>",
-                        "Moderation tools, automatic protection, an activity log, ranks, and normal conversation.",
-                        "<b>Created and developed by:</b> <code>@ix_ik</code>"],
-                       "<i>All project rights reserved.</i>")
+                       ["What ↢ group management and protection",
+                        "Tools ↢ moderation, automatic protection, a log, ranks and normal talk",
+                        "Built by ↢ <code>@ix_ik</code>"],
+                       "Rights ↢ all project rights reserved")
     return ui_card("عن جود ⓘ",
-                   ["<i>منظومة متطورة لإدارة المجموعات وحمايتها</i>",
-                    "أدوات للإشراف والحماية الآلية وسجل العمليات وإدارة الرتب، مع إمكانية التحدث مع جود بشكل طبيعي.",
-                    "<b>تطوير:</b> <code>@ix_ik</code>"],
-                   "<i>جميع حقوق المشروع محفوظة لصاحبه.</i>")
+                   ["وش تسوي ↢ إدارة المجموعات وحمايتها",
+                    "الأدوات ↢ إشراف وحماية آلية وسجل عمليات ورتب، وكلام عادي مع جود",
+                    "التطوير ↢ <code>@ix_ik</code>"],
+                   "الحقوق ↢ جميع حقوق المشروع محفوظة لصاحبه")
 
 
 def owner_screen(title, lines):
@@ -30361,14 +30863,44 @@ def _personal_account_cli_phone_login(owner_id):
     asyncio.run(_run())
 
 
+def telegram_command_menu(admin_only=None):
+    """The bot's own command menu, built from the same table.
+
+    Telegram accepts a name up to 32 characters and a description from 3 to 256;
+    anything outside that is skipped here instead of failing the whole call.
+    admin_only=True keeps the administration groups, False keeps only the basics.
+    """
+    menu = []
+    for key, _titles, items in SLASH_COMMAND_GROUPS:
+        if admin_only is True and key == "basics":
+            continue
+        if admin_only is False and key != "basics":
+            continue
+        for command, description_ar, _description_en in items:
+            name = command.lstrip("/").lower()
+            if not re.fullmatch(r"[a-z0-9_]{1,32}", name):
+                continue
+            text_value = description_ar.strip()[:256]
+            if len(text_value) < 3:
+                continue
+            menu.append(types.BotCommand(name, text_value))
+    return menu
+
+
 def _register_telegram_commands():
-    """Publish the command menu so every command is discoverable inside Telegram."""
-    menu = telegram_command_menu()
+    """Publish two menus: members see the basics, group admins see everything."""
+    member_menu = telegram_command_menu(admin_only=False)
+    admin_menu = telegram_command_menu()
     try:
-        bot.set_my_commands(menu)
-        logger.info("Telegram command menu published (%d commands).", len(menu))
+        bot.set_my_commands(member_menu)
+        logger.info("Telegram member command menu published (%d commands).", len(member_menu))
     except Exception:
-        logger.warning("Could not publish the Telegram command menu; the panel and the "
+        logger.warning("Could not publish the member command menu.", exc_info=True)
+    try:
+        bot.set_my_commands(admin_menu, scope=types.BotCommandScopeChatAdministrators())
+        logger.info("Telegram admin command menu published (%d commands).", len(admin_menu))
+    except Exception:
+        logger.warning("Could not publish the admin command menu; the panel and the "
                        "Help Center still list every command.", exc_info=True)
 
 
@@ -31089,6 +31621,18 @@ def _b11_remind(message, minutes, words, en):
                          f"تم، أذكّرك بعد {_b2_wait(minutes * 60, actor, en)}."))
 
 
+def _rank_below(role):
+    """The rung under one rank, so «تنزيل مشرف» lands on the next one down.
+
+    The restricted rungs are not demotion targets: taking a rank away never
+    turns a member into a muted or restricted one.
+    """
+    current = role_rank(role)
+    lower = [(rank, name) for name, (_title, rank) in ROLE_INFO.items()
+             if name not in ("muted", "member", "free") and rank < current]
+    return max(lower)[1] if lower else "member"
+
+
 def _b11_rank_name(role, en=False):
     """A rung's name as it is written in a sentence: the words, no marks."""
     text_value = re.sub(r"[^\w\s-]+", " ", role_title(role, en), flags=re.UNICODE)
@@ -31122,6 +31666,10 @@ def _b11_rank(message, direction, role, words, en):
         send_reply(message, OWNER_JOKE_LINE)
         return
     current_role = get_role(chat_id, target_id)
+    if direction == "down" and role_rank(current_role) == role_rank(role):
+        # «تنزيل مشرف» on a member who already holds it takes the rung below,
+        # which is what the administrator asked for.
+        role = _rank_below(role)
     if target_is_protected(chat_id, target_id, actor) or role_rank(current_role) >= role_rank(actor_role):
         send_reply(message, "That member is ranked equal to you or above you." if en else
                    "ذا عضو رتبته مساوية لك أو أعلى، ما تقدر تغيّرها.")
@@ -31402,7 +31950,7 @@ def _b11_new_member(message, member):
         return
     name = esc(ui_member_name(chat_id, user_id, "")) or str(user_id)
     text_value = ui_card("تحقق العضو الجديد", [
-        f"العضو ↢ <a href=\"tg://user?id={user_id}\">{name}</a>",
+        f"العضو ↢ {name}",
         "اضغط أنا موجود عشان تقدر تكتب في المجموعة.",
     ])
     markup = types.InlineKeyboardMarkup(row_width=1).add(
