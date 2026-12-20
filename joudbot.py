@@ -174,6 +174,9 @@ WARNING_MUTE_HOURS = 24
 WARNING_MUTE_SECONDS = WARNING_MUTE_HOURS * 3600
 MAX_MESSAGE_LENGTH = 4000
 BOT_VERSION = "2.0.0"
+# Stamped on every build I hand over: it shows in «عن جود», so the running file
+# can be identified without opening the host.
+BUILD_TAG = "2026-12-20 08.58"
 PROJECT_OWNER_ID = 7579616633
 PROJECT_OWNER_USERNAME = "ix_ik"
 
@@ -4766,7 +4769,8 @@ ECONOMY_COPY = {
  'row_member': ('العضو: {name}', 'Member: {name}'),
  'row_balance': ('الرصيد: <b>{amount}</b>', 'Balance: <b>{amount}</b>'),
  'row_job': ('الوظيفة: {job}', 'Job: {job}'),
- 'row_properties': ('الممتلكات: {count} ↢ بقيمة {amount}', 'Properties: {count} ↢ worth {amount}'),
+ 'row_properties': ('الممتلكات: <b>{count}</b>', 'Properties: <b>{count}</b>'),
+ 'row_properties_value': ('قيمتها: <b>{amount}</b>', 'Worth: <b>{amount}</b>'),
  'row_properties_none': ('الممتلكات: ما فيه شي إلى الحين', 'Properties: none yet'),
  'row_wealth': ('الثروة كلها: <b>{amount}</b>', 'Total wealth: <b>{amount}</b>'),
  'wallet_footer': ('ف = رصيدك · فلوس @عضو = رصيده · ممتلكاتي · الأغنياء · الاقتصاد لكل الأوامر', 'Type "money" for your balance, "money @member" for theirs, and "economy" for every command.'),
@@ -4787,16 +4791,16 @@ ECONOMY_COPY = {
  'luck_lose': ('حظك\nالنتيجة ↢ خسرت\nلعبت ↢ {stake}\nفلوسك ↢ {balance} 💸\nباقي ↢ {wait}', 'Your luck\nResult ↢ lost\nStaked ↢ {stake}\nYour money ↢ {balance} 💸\nNext in ↢ {wait}'),
  'salary_card': ('راتبك\nالوظيفة ↢ {job}\nالمبلغ ↢ {amount}\nرصيدك ↢ {balance}\nباقي ↢ {wait}', 'Your salary\nJob ↢ {job}\nAmount ↢ {amount}\nBalance ↢ {balance}\nNext in ↢ {wait}'),
  'salary_cooldown': ('راتبك ما هو جاهز بعد. الوظيفة: {job} ↢ باقي {wait}.', 'Your salary is not ready yet. Job: {job} ↢ {wait} left.'),
- 'jobs_title': ('🛠️ الوظائف', '💼 Jobs'),
+ 'jobs_title': ('الوظائف ورواتبها', 'Jobs and pay'),
  'job_row': ('{job} ↢ {pay} كل {wait}', '{job} ↢ {pay} every {wait}'),
  'jobs_footer': ('اكتب: اشتغل «الوظيفة» تختار وظيفتك، وبعدها راتب تستلم.', 'Type "work <job>" to take a job, then "salary" to collect.'),
  'job_set': ('✅ وظيفتك الآن: <b>{job}</b>\nالراتب {pay} كل {wait}.', '✅ Your job is now <b>{job}</b>\n{pay} every {wait}.'),
  'work_usage': ('اكتب: اشتغل «الوظيفة». واكتب وظائف تشوف القائمة كلها.', 'Type "work <job>", or send "jobs" for the full list.'),
- 'properties_title': ('ممتلكاتك', 'Your properties'),
+ 'properties_title': ('ممتلكاتك وقيمتها', 'Your properties and value'),
  'properties_empty': ('ما فيه شي باسمك. اكتب متجر تشوف اللي تقدر تشتريه.', 'You own nothing yet. Send "shop" to see what you can buy.'),
  'property_row': ('{item} ↢ {count}', '{item} ↢ {count}'),
  'properties_footer': ('القيمة ↢ {value}', 'Value ↢ {value}'),
- 'shop_title': ('🛒 المتجر', '🛒 Shop'),
+ 'shop_title': ('حاجات المتجر', 'Shop items'),
  'shop_row': ('{emoji} {item} ↢ {amount}', '{emoji} {item} ↢ {amount}'),
  'sell_usage': ('اكتب: بيع «اسم الحاجة» ↢ مثال: بيع سيارة. و«بيع ممت» تبيع كل شي عندك مرة واحدة.', 'Send: sell <item> ↢ for example: sell car. "sell all" sells everything you own at once.'),
  'sell_all_card': ('تم البيع', 'Sold'),
@@ -4806,7 +4810,7 @@ ECONOMY_COPY = {
  'sell_all_net': ('بعد الخصم ↢ {amount}', 'After the cut ↢ {amount}'),
  'sell_all_balance': ('رصيدك ↢ {amount}', 'Balance ↢ {amount}'),
  'sell_none': ('ما عندك {item} تبيعه.', 'You have no {item} to sell.'),
- 'sell_card': ('💵 بيع', '💵 Sell'),
+ 'sell_card': ('تم البيع', 'Sold'),
  'sell_row_item': ('الحاجة ↤ ( {item} )', 'Item ↤ ( {item} )'),
  'sell_row_price': ('سعرها ↤ ( {price} )', 'Price ↤ ( {price} )'),
  'sell_row_net': ('تاخذ بعد الخصم ↤ ( {net} )', 'You get after the cut ↤ ( {net} )'),
@@ -4839,7 +4843,7 @@ ECONOMY_COPY = {
  'transfer_self': ('ما بتحوّل فلوس لنفسك.', 'You cannot send money to yourself.'),
  'transfer_no_money': ('ما عندك كفاية. رصيدك {balance}.', 'Not enough money. Your balance is {balance}.'),
  'transfer_ok': ('✅ حوّلت <b>{amount}</b> إلى {name}.\nرصيدك الآن: <b>{balance}</b>.', '✅ You sent <b>{amount}</b> to {name}.\nYour balance now: <b>{balance}</b>.'),
- 'rich_title': ('الأغنياء', 'Richest members'),
+ 'rich_title': ('ترتيب الثروة', 'Wealth ranking'),
  'rich_empty': ('إلى الحين محدش استخدم نظام الفلوس في المجموعة. اكتب ف تبدأ.', 'Nobody has used the money system yet. Send "money" to start.'),
  'rich_row': ('{place} ↢ {name} ↢ {wealth}', '{place} ↢ {name} ↢ {wealth}'),
  'rich_footer': ('الترتيب بالثروة من الأعلى للأقل، وبيشمل الأعضاء اللي استخدموا نظام الفلوس.', 'Ranked by wealth, highest first, among members who have used the money system.'),
@@ -4848,7 +4852,7 @@ ECONOMY_COPY = {
  'games_on': ('🔓 <b>فتحت الألعاب</b>\nالاستثمار والحظ والنادي تشتغل مرة ثانية.', '🔓 <b>Games reopened</b>\nInvesting, luck and clubs work again.'),
  'games_usage': ('اكتب: قفل الألعاب أو فتح الألعاب.', 'Type "lock games" or "unlock games".'),
  'help_title': ('📖 أوامر الفلوس', '💰 Money commands'),
- 'help_footer': ('كل الأوامر مكتوبة، وما فيه ولا زرار. كل مبلغ بالجنيه المصري. واكتب اق في أي وقت تشوف القائمة هذي.', 'Every command is typed; there is not a single button. Every amount is in Egyptian pounds. Send economy for this list any time.'),
+ 'help_footer': ('اكتب اق في أي وقت تشوف القائمة', 'Send اق any time for this list'),
 }
 
 ECONOMY_COPY.update({
@@ -5392,7 +5396,9 @@ def _econ_wallet_card(message, target_id, en):
         account = _account_row(chat_id, user_id)
         if account is not None:
             rows.append(_b5_text(user_id, "account_row_bank", en=en,
-                                 bank=esc(account["bank"]), card=esc(account["card_type"])))
+                                 bank=esc(account["bank"])))
+            rows.append(_b5_text(user_id, "account_row_card", en=en,
+                                 card=esc(account["card_type"])))
     title = _econ_text(user_id, "wallet_member_title" if target_id != user_id else "wallet_title", en=en)
     send_reply(message, ui_card(title, rows))
 
@@ -6225,24 +6231,26 @@ def _economy_help_command(message, rest):
     user_id = message.from_user.id
     en = user_language(user_id) == "en"
     pairs = [
-        ("<b>الرصيد</b> · ف · فلوسي · فلوس @عضو",
-         "<b>Balance</b> · ف · فلوسي · فلوس @member"),
-        (f"<b>استثمار</b> · استثمار أو اس «المبلغ» · تس = كل رصيدك ↢ الحد الأدنى {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}، نجاح أو فشل، وبعدها انتظار",
-         f"<b>Invest</b> · استثمار or اس <amount> · تس = your whole balance ↢ minimum {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}, success or failure, then a wait"),
-        (f"<b>حظ</b> · حظ أو ح «المبلغ» · تح = كل رصيدك ↢ الحد الأدنى {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}، يا تدبل يا تخسر",
-         f"<b>Luck</b> · حظ or ح <amount> · تح = your whole balance ↢ minimum {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}, double or lose"),
-        ("<b>الراتب</b> · راتب أو رت · وظائف أو وظ · اشتغل أو شغل «الوظيفة»",
-         "<b>Salary</b> · راتب or رت · وظائف or وظ · اشتغل or شغل <job>"),
-        ("<b>المتجر</b> · متجر أو مت · اشتري أو شرا «الحاجة» · ممتلكاتي أو مم",
-         "<b>Shop</b> · متجر or مت · اشتري or شرا <item> · ممتلكاتي or مم"),
-        (f"<b>النادي</b> · نادي أو ند · انشئ نادي «اسم» · ضم لاعب «اسم» · تدريب «اسم» ↢ الرسوم {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} للنادي",
-         f"<b>Club</b> · نادي or ند · انشئ نادي <name> · ضم لاعب <name> · تدريب <name> ↢ {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} per club"),
-        ("<b>التحويل</b> · تحويل أو حو «المبلغ» @عضو أو بالرد على رسالته",
-         "<b>Transfer</b> · تحويل or حو <amount> @member, or as a reply to their message"),
-        ("<b>الترتيب</b> · الأغنياء أو اغ",
-         "<b>Ranking</b> · الأغنياء or اغ"),
-        ("<b>للمشرفين</b> · قفل الألعاب · فتح الألعاب",
-         "<b>Admins</b> · قفل الألعاب · فتح الألعاب"),
+        ("الرصيد: ف · فلوسي", "Balance: ف · فلوسي"),
+        ("رصيد عضو: فلوس ثم اسمه", "Another member: فلوس then their name"),
+        (f"الاستثمار: اس «المبلغ» · الحد الأدنى {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}",
+         f"Invest: اس <amount> · minimum {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}"),
+        ("استثمار الكل: تس", "Invest all: تس"),
+        (f"الحظ: ح «المبلغ» · الحد الأدنى {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}",
+         f"Luck: ح <amount> · minimum {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}"),
+        ("حظ الكل: تح", "Luck all: تح"),
+        ("الراتب: راتب · رت", "Salary: راتب · رت"),
+        ("الوظائف: وظائف · وظ", "Jobs: وظائف · وظ"),
+        ("الاشتغال: اشتغل «الوظيفة»", "Take a job: اشتغل <job>"),
+        ("المتجر: متجر · مت", "Shop: متجر · مت"),
+        ("الشراء: اشتري «الحاجة»", "Buy: اشتري <item>"),
+        ("ممتلكاتك: ممتلكاتي · مم", "Your properties: ممتلكاتي · مم"),
+        ("النادي: نادي · ند", "Club: نادي · ند"),
+        (f"رسوم النادي: {_econ_money(ECONOMY_CLUB_FEE, user_id, en)}",
+         f"Club fee: {_econ_money(ECONOMY_CLUB_FEE, user_id, en)}"),
+        ("التحويل: حو «المبلغ» ثم اسم العضو", "Transfer: حو <amount> then the member"),
+        ("الترتيب: الأغنياء · اغ", "Ranking: الأغنياء · اغ"),
+        ("للمشرفين: قفل الألعاب · فتح الألعاب", "Admins: قفل الألعاب · فتح الألعاب"),
     ]
     rows = [english if en else arabic for arabic, english in pairs]
     send_reply(message, ui_card(_econ_text(user_id, "help_title", en=en), rows,
@@ -6532,7 +6540,7 @@ GAMES_SERVICES_COPY = {
     "xo_lobby_footer": ("ما فيه زراير، كل شي مكتوبة.", "No buttons; everything is typed."),
     "xo_waiting": ("ناطر لاعب ثاني يا {player}.\nما تلعب لحالك ↢ أحد يكتب اكس اوه ويدخل معاك.",
                    "Waiting for a second player, {player}.\nYou cannot play alone ↢ someone types اكس اوه to join."),
-    "xo_joined": ("{player} دخل <b>O</b>.\nالدور على {first} (X).",
+    "xo_joined": ("دخل لاعب ثاني\nاللاعب: <b>{player}</b>\nالرمز: <b>O</b>\nالدور: <b>{first}</b>",
                   "{player} joined as <b>O</b>.\n{first} (X) moves first."),
     "xo_busy": ("في لعبة اكس اوه شغالة في المجموعة الحين بين {x} و{o}.\nخلصوها الأول وبعدين ابدأ لعبة جديدة.",
                 "A tic tac toe game is already running between {x} and {o}.\nFinish it before starting a new one."),
@@ -6559,7 +6567,7 @@ GAMES_SERVICES_COPY = {
                     "The chain already has its three players. Wait for it to finish."),
     "soalef_running": ("سوالفكم شغالة الحين. استنوا لما تخلص.",
                        "The word chain is running now. Wait for it to finish."),
-    "soalef_joined": ("{player} دخل. اللاعبين: <b>{count}/3</b>.",
+    "soalef_joined": ("دخل لاعب\nاللاعب: <b>{player}</b>\nاللاعبين: <b>{count}/3</b>",
                       "{player} joined. Players: <b>{count}/3</b>."),
     "soalef_started": ("✅ <b>السلسلة بدأت</b>\nالحرف: <b>{letter}</b>\nأول واحد: {player}\n"
                        "كل واحد يكتب كلمة رد على الرسالة هذي، واللي بعده يبدأ بآخر حرف.\nالوقت: {minutes}.",
@@ -6577,13 +6585,13 @@ GAMES_SERVICES_COPY = {
                              "It is not your turn. {player} is next."),
     "soalef_stranger": ("السلسلة هذي بين {names}. ابدأ واحدة جديدة بكتابة سوالفكم.",
                         "This chain is between {names}. Send سوالفكم to start a new one."),
-    "soalef_accept": ("✅ {player}: <b>{word}</b>\nالحرف اللي بعده: <b>{letter}</b>\nدور {next}.",
+    "soalef_accept": ("اللاعب: <b>{player}</b>\nالكلمة: <b>{word}</b>\nالحرف اللي بعده: <b>{letter}</b>\nالدور: <b>{next}</b>",
                       "✅ {player}: <b>{word}</b>\nNext letter: <b>{letter}</b>\n{next} to move."),
-    "soalef_left": ("⏳ {player} وقته خلص وخرج من السلسلة.\nباقي: {names}.\nالحرف: <b>{letter}</b> ↢ دور {next}.",
+    "soalef_left": ("اللاعب: <b>{player}</b>\nالحالة: وقته خلص وخرج\nالباقي: {names}\nالحرف: <b>{letter}</b>\nالدور: <b>{next}</b>",
                     "⏳ {player} ran out of time and left the chain.\nLeft: {names}.\nLetter: <b>{letter}</b> ↢ {next} to move."),
     "soalef_end_time": ("⌛ انتهى وقت سوالفكم", "⌛ Time is up for the chain"),
     "soalef_end_one": ("🏁 خلصت سوالفكم ↢ فضل لاعب واحد", "🏁 The chain ended ↢ one player left"),
-    "soalef_report_row": ("{index}. {player}: {word}", "{index}. {player}: {word}"),
+    "soalef_report_row": ("{index}. {word} ↢ {player}", "{index}. {word} ↢ {player}"),
     "soalef_report_none": ("محدش كتب كلمة.", "Nobody sent a word."),
     "soalef_report_footer": ("الكلام اللي اتقال: {count}.", "Words said: {count}."),
     # ── services ──
@@ -7174,13 +7182,14 @@ def _rps_command(message, rest, en):
 XO_LOBBY_TTL = 180
 XO_GAME_TTL = 900
 XO_WINS = ((0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6))
-XO_DIGITS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣")
+XO_DIGITS = ("1", "2", "3", "4", "5", "6", "7", "8", "9")
 _XO_GAMES = {}
 _GAMES_LOCK = threading.RLock()
 
 
 def _xo_marks():
-    return {"X": "❌", "O": "⭕"}
+    # Plain letters: a card row drops emoji, which blanked half the board.
+    return {"X": "X", "O": "O"}
 
 
 def _xo_board_rows(board):
@@ -7921,12 +7930,12 @@ CLUB_COPY = {
     "card_title": ("🪪 {name}", "🏟️ {name}"),
     "card_skill": ("نقاط المهارة: <b>{skill}</b>", "Skill points: <b>{skill}</b>"),
     "card_points": ("نقاط الدوري: <b>{points}</b>", "League points: <b>{points}</b>"),
-    "card_record": ("فوز {wins} · تعادل {draws} · خسارة {losses}",
+    "card_record": ("السجل: فوز {wins} · تعادل {draws} · خسارة {losses}",
                     "Wins {wins} · Draws {draws} · Losses {losses}"),
     "card_players": ("اللاعبين: <b>{count}/{maximum}</b>", "Players: <b>{count}/{maximum}</b>"),
     "card_player_row": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
     "card_empty": ("ما فيه لاعبين. اكتب: شراء لاعبين.", 'No players yet. Send "شراء لاعبين".'),
-    "card_footer": ("شراء لاعبين · تدريب · تنافس · ضربة جزاء · مباراة ودية · مباراة · الدوري · توب النوادي",
+    "card_footer": ("الأوامر: شراء لاعبين · تدريب · تنافس",
                     'شراء لاعبين · تدريب · تنافس · ضربة جزاء · مباراة ودية · مباراة · الدوري · توب النوادي'),
     "buy_full": ("الفريق كامل ({maximum} لاعب).", "The squad is full ({maximum} players)."),
     "buy_ok": ("✅ اشتريت <b>{count}</b> لاعب بـ {fee}.\n{names}\nرصيدك الآن: <b>{balance}</b>.\n"
@@ -7949,17 +7958,20 @@ CLUB_COPY = {
                    'Send "تنافس" as a reply to the member you want to race.'),
     "race_no_club": ("{player} مالوش نادي، فما فيه تنافس.",
                      "{player} has no club, so there is no race."),
-    "race_started": ("⚡ <b>تنافس</b>\n{first} ضد {second}\nالكلمة: <b>{word}</b>\n"
-                     "أول واحد يكتب الكلمة رد على الرسالة هذي يكسب.\nعندكم {seconds}.",
-                     "⚡ <b>Typing race</b>\n{first} vs {second}\nThe word: <b>{word}</b>\n"
-                     "The first to reply with it wins.\nYou have {seconds}."),
+    "race_started": ("بدأ التحدي",
+                     "Race started"),
+    "race_row_first": ("الأول: <b>{first}</b>", "First: <b>{first}</b>"),
+    "race_row_second": ("الثاني: <b>{second}</b>", "Second: <b>{second}</b>"),
+    "race_row_word": ("الكلمة: <b>{word}</b>", "Word: <b>{word}</b>"),
+    "race_row_how": ("الرد: أول واحد يكتب الكلمة", "How: first to type it wins"),
+    "race_row_time": ("الوقت: {seconds}", "Time: {seconds}"),
     "race_win": ("🏆 {player} كسب التنافس.\n+{points} نقطة و +1 مهارة للاعبين الاتنين الأقوى.",
                  "🏆 {player} won the race.\n+{points} points and +1 skill for the two strongest players."),
     "race_expired": ("⌛ محدش كتب الكلمة في الوقت، والتنافس اتلغى.",
                      "⌛ Nobody typed the word in time, so the race was cancelled."),
     "race_running": ("في تنافس شغال الحين. استنوا لما يخلص.",
                      "A race is running now. Wait for it to finish."),
-    "penalty_title": ("⚽ ضربة جزاء", "⚽ Penalty shootout"),
+    "penalty_title": ("تمت الضربة", "Penalty taken"),
     "penalty_row": ("تسديدة {index}: {result}", "Shot {index}: {result}"),
     "penalty_goal": ("جول", "Goal"),
     "penalty_miss": ("بره", "Missed"),
@@ -7988,7 +8000,7 @@ CLUB_COPY = {
                 "🔄 Your club is now <b>{name}</b> and every player was deleted.\nLeague points stay: <b>{points}</b>."),
     "deleted": ("🗑️ نادي <b>{name}</b> انمسح بكل لاعبيه.", "🗑️ <b>{name}</b> and its players were deleted."),
     "deleted_none": ("ما فيه نادي باسمك أبدًا.", "You have no club to delete."),
-    "top_title": ("🥇 توب النوادي", "🏆 Top clubs"),
+    "top_title": ("أقوى النوادي", "Top clubs"),
     "top_row": ("{index}. {name} ↢ <b>{points}</b> نقطة · مهارة {skill}",
                 "{index}. {name} ↢ <b>{points}</b> points · skill {skill}"),
     "top_empty": ("ما فيه نوادي في المجموعة. ابدأ بـ: انشاء نادي «اسم».",
@@ -8009,7 +8021,7 @@ CLUB_COPY = {
                           "You have {points} points; the entry costs {cost}."),
     "league_full": ("الدوري انقفل الساعة هذي: فيه {maximum} نادي بالفعل. جرّب الساعة الجاية.",
                     "This hour's league is full with {maximum} clubs. Try the next hour."),
-    "league_title": ("🏆 الدوري", "🏆 The league"),
+    "league_title": ("ترتيب الدوري", "League table"),
     "league_row_hour": ("دوري الساعة: {hour}", "This hour's league: {hour}"),
     "league_row_status": ("الحالة: {status}", "Status: {status}"),
     "league_status_open": ("مفتوح ↢ القرعة {when}", "Open ↢ draw {when}"),
@@ -8328,9 +8340,13 @@ def _club_race(message, en):
         return
     word = CLUB_RACE_WORDS[_games_roll(len(CLUB_RACE_WORDS))]
     sent = send_reply(message, ui_card(
-        _club_text(user_id, "race_started", en=en,
-                   first=_gs_member(chat_id, user_id), second=_gs_member(chat_id, opponent),
-                   word=word, seconds=_econ_duration(CLUB_RACE_TTL, user_id, en))))
+        _club_text(user_id, "race_started", en=en),
+        [_club_text(user_id, "race_row_first", en=en, first=_gs_member(chat_id, user_id)),
+         _club_text(user_id, "race_row_second", en=en, second=_gs_member(chat_id, opponent)),
+         _club_text(user_id, "race_row_word", en=en, word=word),
+         _club_text(user_id, "race_row_how", en=en),
+         _club_text(user_id, "race_row_time", en=en,
+                    seconds=_econ_duration(CLUB_RACE_TTL, user_id, en))]))
     with _GAMES_LOCK:
         _CLUB_RACES[chat_id] = {
             "word": _normalize_ai_text(word),
@@ -8929,17 +8945,19 @@ WEEKLY_PRIZE_TOP = ((1, 5000), (2, 3000), (3, 1500))
 B5_COPY = {
     "error": ("صار خطأ وأنا أنفّذ الأمر، وما صار أي تغيير. جرّبي مرة ثانية.",
               "Something went wrong and nothing changed. Try again."),
-    "tip": ("بقشيش", "Tip"),
+    "tip": ("خدت بقشيشك", "Tip collected"),
     "tip_line": ('المبلغ ↢ {amount}\nرصيدك ↢ {balance}\nباقي ↢ {wait}',
                  'Amount ↢ {amount}\nBalance ↢ {balance}\nNext in ↢ {wait}'),
-    "tikka": ("تفكيك", "Unscramble"),
+    "tikka": ("بدأت الجولة", "Round started"),
+    "tikka_answer_title": ("فكيت الكلمة", "Word unscrambled"),
     "tikka_word": ("الكلمة ↢ <b>{word}</b>", "Word ↢ <b>{word}</b>"),
     "tikka_how": ("ابعت الحروف مفصولة بمسافات، مثال: <code>{example}</code>",
                   "Send the letters separated by spaces, for example: <code>{example}</code>"),
     "tikka_correct": ("✅ فكيتها صح", "✅ You unscrambled it"),
     "tikka_usage": ("اكتب: فكك ↢ وأنا أختار كلمة عشوائية وتفكها.",
                     "Send: فكك ↢ I pick a random word and you unscramble it."),
-    "steal": ("زرف", "Steal"),
+    "steal": ("تم الزرف", "Stolen"),
+    "steal_caught_title": ("انمسكت", "Caught"),
     "steal_usage": ("رد على رسالة العضو واكتب: زرف", "Reply to the member's message and send: زرف"),
     "steal_self": ("ما تزرف من نفسك ولا من حد أعلى منك.", "You cannot steal from yourself or from someone above you."),
     "steal_nothing": ("ما فيه شي تتزرف من العضو هذا.", "There is nothing to steal from that member."),
@@ -8951,10 +8969,10 @@ B5_COPY = {
                     "Fine ↢ {fine}\nBalance ↢ {balance}"),
     "steal_cooldown": ("انطر شوي قبل محاولة جديدة. باقي {wait}.",
                        "Wait before another attempt. {wait} left."),
-    "market": ("سوق", "Market"),
+    "market": ("معروض للبيع", "For sale"),
     "market_empty": ("ما فيه شي معروضة الحين. اعرض شي: سوق بيع «الحاجة» «السعر»",
                      "Nothing is listed. List something: سوق بيع <item> <price>"),
-    "market_row": ("{index}. {item} ×{count} ↢ <b>{price}</b> ↢ من {seller}",
+    "market_row": ("{index}. {item} ×{count} ↢ <b>{price}</b>\nالبايع: {seller}",
                    "{index}. {item} ×{count} ↢ <b>{price}</b> ↢ by {seller}"),
     "market_usage": ("اكتب: سوق بيع «الحاجة» «السعر» · سوق اشتري «رقم» · سوق الغاء «رقم»",
                      "Send: سوق بيع <item> <price> · سوق اشتري <number> · سوق الغاء <number>"),
@@ -9189,7 +9207,7 @@ def _tikka_answer(message, text, en):
     rows = [f"{'Word' if en else 'الكلمة'} ↢ <b>{esc(state['word'])}</b>"]
     rows += game_result_rows(user_id, en, seconds=elapsed, amount=amount, balance=balance,
                              refusal=refusal, game_key="tikka")
-    send_reply(message, ui_card(_b5_text(user_id, "tikka", en=en), rows))
+    send_reply(message, ui_card(_b5_text(user_id, "tikka_answer_title", en=en), rows))
     return True
 
 
@@ -9265,14 +9283,14 @@ def _b5_steal(message, en):
         if paid is None:
             balance = _econ_balance(chat_id, user_id)
             log_action(chat_id, user_id, target, "زرف", f"caught, fine unpaid {fine}")
-            b5_card(message, _b5_text(user_id, "steal", en=en),
+            b5_card(message, _b5_text(user_id, "steal_caught_title", en=en),
                     _b5_text(user_id, "steal_broke", en=en,
                              fine=_econ_money(fine, user_id, en),
                              balance=_econ_money(balance, user_id, en)))
             return
         _econ_credit(chat_id, target, fine)
         log_action(chat_id, user_id, target, "زرف", f"caught, fine {fine}")
-        b5_card(message, _b5_text(user_id, "steal", en=en),
+        b5_card(message, _b5_text(user_id, "steal_caught_title", en=en),
                 _b5_text(user_id, "steal_caught", en=en,
                          fine=_econ_money(fine, user_id, en), name=name,
                          balance=_econ_money(paid, user_id, en)))
@@ -9456,7 +9474,7 @@ def _my_rank_card(message, en):
     target = _rank_target(message)
     own = target == user_id
     ids = [int(row["user_id"]) for row in _group_wallets(chat_id)]
-    title = _card_title_for(message, "My rank" if en else ("ترتيبي" if own else "ترتيبه"))
+    title = ("Your place" if en else "ترتيبك") if own else ("Member place" if en else "ترتيب العضو")
     if target not in ids:
         send_reply(message, ui_card(title, [
             f"{'Rank' if en else ('ترتيبك' if own else 'ترتيبه')} ↢ " +
@@ -9478,7 +9496,9 @@ def _my_role_card(message, en):
     chat_id, user_id = int(message.chat.id), int(message.from_user.id)
     target = _rank_target(message)
     own = target == user_id
-    title = _card_title_for(message, "My rank" if en else ("رتبتي" if own else "رتبته"))
+    # A title that never repeats the typed word above it, so every card still
+    # opens with a heading and nothing shows twice.
+    title = ("Your rank" if en else "رتبتك") if own else ("Member rank" if en else "رتبة العضو")
     rows = []
     if not own:
         rows.append(f"{'Member' if en else 'العضو'} ↢ {esc(ui_member_name(chat_id, target, 'عضو'))}")
@@ -9496,7 +9516,7 @@ def _interaction_card(message, en):
             "SELECT count FROM b3_interaction WHERE chat_id=? AND user_id=?",
             (chat_id, target)).fetchone()
     count = int(row["count"]) if row else 0
-    title = _card_title_for(message, "My interaction" if en else ("تفاعلي" if own else "تفاعله"))
+    title = ("Your interaction" if en else "تفاعلك") if own else ("Member interaction" if en else "تفاعل العضو")
     rows = []
     if not own:
         rows.append(f"{'Member' if en else 'العضو'} ↢ {esc(ui_member_name(chat_id, target, 'عضو'))}")
@@ -9782,33 +9802,36 @@ B5_COPY.update({
                    "✅ The daily summary is on; it is posted every day at {hour}:00 Cairo time."),
     "summary_off": ("تم إيقاف الملخص اليومي.", "The daily summary is off."),
     "summary_admin": ("الأمر هذا لمشرفي المجموعة.", "This command is for the group administrators."),
-    "duel": ("مبارزة", "Duel"),
+    "duel": ("تحدي مفتوح", "An open duel"),
+    "duel_row_opponent": ("الخصم: <b>{target}</b>", "Opponent: <b>{target}</b>"),
+    "duel_row_stake": ("المبلغ: <b>{stake}</b>", "Stake: <b>{stake}</b>"),
+    "duel_row_accept": ("القبول: اكتب «قبول» خلال خمس دقايق",
+                        "Accept: type قبول within five minutes"),
+    "duel_result_title": ("خلصت المبارزة", "The duel is over"),
+    "duel_row_winner": ("الفايز: <b>{winner}</b>", "Winner: <b>{winner}</b>"),
+    "duel_row_loser": ("الخسران: <b>{loser}</b>", "Loser: <b>{loser}</b>"),
+    "duel_row_winner_balance": ("رصيد الفايز: <b>{balance}</b>", "Winner's balance: <b>{balance}</b>"),
+    "duel_row_loser_balance": ("رصيد الخسران: <b>{balance}</b>", "Loser's balance: <b>{balance}</b>"),
+    "duel_cancel_title": ("انلغت المبارزة", "The duel was cancelled"),
     "duel_usage": ("رد على رسالة العضو واكتب: مبارزة «المبلغ» ↢ الحد الأدنى {minimum}.",
                    "Reply to the member and send: مبارزة <amount> ↢ the minimum is {minimum}."),
     "duel_self": ("ما تبارز نفسك.", "You cannot challenge yourself."),
     "duel_protected": ("ما تبارز حد أعلى منك.", "You cannot challenge someone above you."),
     "duel_pending": ("في مبارزة مفتوحة في المجموعة الحين. انطر لما تخلص.",
                      "A duel is already open in this group. Wait for it to finish."),
-    "duel_started": ("⚔️ <b>مبارزة</b>\\n{challenger} تحدى {target} على <b>{stake}</b>.\\n"
-                     "على {target} يكتب: قبول ↢ خلال خمس دقايق.",
-                     "⚔️ <b>A duel</b>\\n{challenger} challenged {target} for <b>{stake}</b>.\\n"
-                     "{target} answers with: قبول ↢ within five minutes."),
     "duel_no_stake": ("ما عندك كفاية للمبارزة هذي. المطلوب {stake} ورصيدك {balance}.",
                       "You do not have enough for that duel. It needs {stake} and you have {balance}."),
     "duel_target_no_stake": ("{name} معندوش المبلغ هذا، فالمبارزة اتلغت.",
                              "{name} does not have that much, so the duel was cancelled."),
     "duel_accept_usage": ("ما فيه مبارزة مفتوحة ترد عليها.", "There is no open duel to accept."),
     "duel_expired": ("⌛ المبارزة انتهت من غير قبول.", "⌛ The duel expired without an answer."),
-    "duel_result": ("⚔️ <b>المبارزة خلصت</b>\\n{winner} كسب <b>{stake}</b> من {loser}.\\n"
-                    "رصيد {winner}: <b>{winner_balance}</b> · رصيد {loser}: <b>{loser_balance}</b>",
-                    "⚔️ <b>The duel is over</b>\\n{winner} won <b>{stake}</b> from {loser}.\\n"
-                    "{winner}: <b>{winner_balance}</b> · {loser}: <b>{loser_balance}</b>"),
-    "save": ("احفظ", "Save"),
+    "save": ("تم الحفظ", "Saved"),
+    "save_deleted_title": ("تم المسح", "Deleted"),
     "save_usage": ("رد على رسالة أو رابط واكتب: احفظ", "Reply to a message or a link and send: احفظ"),
     "save_ok": ("✅ حفظت: {preview}", "✅ Saved: {preview}"),
     "save_full": ("قائمتك مليانة ({maximum}). امسح شي الأول: امسح «رقم».",
                   "Your list is full ({maximum}). Delete one first: امسح <number>."),
-    "saved_list": ("قائمتي", "My saved list"),
+    "saved_list": ("محفوظاتك", "Your saved items"),
     "saved_empty": ("قائمتك فاضية. رد على رسالة واكتب: احفظ",
                     "Your list is empty. Reply to a message and send: احفظ"),
     "saved_row": ("{index}. {preview} ↢ {when}", "{index}. {preview} ↢ {when}"),
@@ -9984,10 +10007,11 @@ def _duel_challenge(message, rest, en):
                            "expires": time.time() + DUEL_TTL, "message": message.message_id}
     log_action(chat_id, user_id, target, "مبارزة", f"stake={stake}")
     b5_card(message, _b5_text(user_id, "duel", en=en),
-            _b5_text(user_id, "duel_started", en=en,
-                     challenger=esc(ui_member_name(chat_id, user_id, "member" if en else "عضو")),
-                     target=esc(ui_member_name(chat_id, target, "member" if en else "عضو")),
-                     stake=_econ_money(stake, user_id, en)))
+            _b5_text(user_id, "duel_row_opponent", en=en,
+                     target=esc(ui_member_name(chat_id, target, "member" if en else "عضو"))),
+            extra_rows=[_b5_text(user_id, "duel_row_stake", en=en,
+                                 stake=_econ_money(stake, user_id, en)),
+                        _b5_text(user_id, "duel_row_accept", en=en)])
 
 
 def _duel_accept(message, en):
@@ -10014,13 +10038,17 @@ def _duel_accept(message, en):
                                      name=_econ_member_link(chat_id, loser, en)))
         return True
     log_action(chat_id, winner, loser, "مبارزة", f"stake={stake}")
-    b5_card(message, _b5_text(user_id, "duel", en=en),
-            _b5_text(user_id, "duel_result", en=en,
-                     winner=esc(ui_member_name(chat_id, winner, "member" if en else "عضو")),
-                     loser=esc(ui_member_name(chat_id, loser, "member" if en else "عضو")),
-                     stake=_econ_money(stake, user_id, en),
-                     winner_balance=_econ_money(_econ_balance(chat_id, winner), user_id, en),
-                     loser_balance=_econ_money(_econ_balance(chat_id, loser), user_id, en)))
+    send_reply(message, ui_card(
+        _b5_text(user_id, "duel_result_title", en=en),
+        [_b5_text(user_id, "duel_row_winner", en=en,
+                  winner=esc(ui_member_name(chat_id, winner, "member" if en else "عضو"))),
+         _b5_text(user_id, "duel_row_loser", en=en,
+                  loser=esc(ui_member_name(chat_id, loser, "member" if en else "عضو"))),
+         _b5_text(user_id, "duel_row_stake", en=en, stake=_econ_money(stake, user_id, en)),
+         _b5_text(user_id, "duel_row_winner_balance", en=en,
+                  balance=_econ_money(_econ_balance(chat_id, winner), user_id, en)),
+         _b5_text(user_id, "duel_row_loser_balance", en=en,
+                  balance=_econ_money(_econ_balance(chat_id, loser), user_id, en))]))
     return True
 
 
@@ -10032,8 +10060,8 @@ def _duel_cancel(message, en):
         return
     with _DUEL_LOCK:
         _DUELS.pop(chat_id, None)
-    b5_card(message, _b5_text(user_id, "duel", en=en),
-            _b5_text(user_id, "duel_cancelled", en=en))
+    send_reply(message, ui_card(_b5_text(user_id, "duel_cancel_title", en=en),
+                                [_b5_text(user_id, "duel_cancelled", en=en)]))
 
 
 def _duel_tick(now=None):
@@ -10142,7 +10170,7 @@ def _saved_delete_apply(message, rest, en):
     with db() as conn:
         conn.execute("DELETE FROM b5_saved WHERE id=? AND chat_id=? AND user_id=?",
                      (int(row["id"]), int(chat_id), int(user_id)))
-    b5_card(message, _b5_text(user_id, "save", en=en),
+    b5_card(message, _b5_text(user_id, "save_deleted_title", en=en),
             _b5_text(user_id, "saved_deleted", en=en, index=index))
 
 
@@ -10479,7 +10507,7 @@ BANK_NAMES = ("الأهلي", "مصر", "القاهرة", "CIB", "الإسكند
 CARD_TYPES = ("فيزا", "ماستر")
 
 B5_COPY.update({
-    "account": ("حسابي", "My account"),
+    "account": ("حسابك في البنك", "Your bank account"),
     "account_exists": ("عندك حساب بالفعل: <b>{bank}</b> ↢ <code>{number}</code>. اكتب: حسابي",
                        "You already have an account: <b>{bank}</b> ↢ <code>{number}</code>. Send: حسابي"),
     "account_usage": ("اكتب: انشاء حساب «البنك» «نوع الكارت»\nالبنوك ↤ {banks}\nالكروت ↤ {cards}",
@@ -10494,13 +10522,13 @@ B5_COPY.update({
                         "Wallet ↢ Your money sits in your wallet, which is separate from the bank account"),
     "account_row_name": ("الاسم: <b>{name}</b>", "Name: <b>{name}</b>"),
     "account_row_number": ("رقم الحساب: <code>{number}</code>", "Account number: <code>{number}</code>"),
-    "account_row_bank": ('البنك ↢ {bank} ↢ {card}',
-                 'Bank ↢ {bank} ↢ {card}'),
+    "account_row_bank": ("البنك: <b>{bank}</b>", "Bank: <b>{bank}</b>"),
+    "account_row_card": ("البطاقة: <b>{card}</b>", "Card: <b>{card}</b>"),
     "account_row_balance": ("الرصيد: <b>{balance}</b>", "Balance: <b>{balance}</b>"),
     "account_row_stolen": ("اتزرف منك: <b>{amount}</b>", "Stolen from you: <b>{amount}</b>"),
     "account_row_took": ("اللي زرفته: <b>{amount}</b>", "You stole: <b>{amount}</b>"),
-    "account_row_rank": ("ترتيبك: {medal} <b>{position}</b> من <b>{total}</b>",
-                         "Your rank: {medal} <b>{position}</b> of <b>{total}</b>"),
+    "account_row_rank": ("ترتيبك: <b>{position}</b> من <b>{total}</b>",
+                         "Your rank: <b>{position}</b> of <b>{total}</b>"),
     "help": ("مساعدة", "Help"),
     "not_understood": ("ما فاهمة الأمر هذا. اكتب «مساعدة» تشوف كل الأوامر.",
                        "I did not understand that. Send «مساعدة» for the command list."),
@@ -10758,22 +10786,13 @@ def _account_card(message, en):
                 _b5_text(user_id, "account_missing", en=en))
         return
     balance = _econ_balance(chat_id, user_id)
-    took, lost = _steal_totals(chat_id, user_id)
     position, total = _wealth_rank(chat_id, user_id)
-    medal = {1: "🥇", 2: "🥈", 3: "🥉"}.get(position, "•")
     rows = [
+        _b5_text(user_id, "account_row_bank", en=en, bank=esc(row["bank"])),
+        _b5_text(user_id, "account_row_card", en=en, card=esc(row["card_type"])),
         _b5_text(user_id, "account_row_number", en=en, number=esc(row["number"])),
-        _b5_text(user_id, "account_row_bank", en=en, bank=esc(row["bank"]),
-                 card=esc(row["card_type"])),
     ]
-    # Only the lines that carry a number worth reading.
-    if took:
-        rows.append(_b5_text(user_id, "account_row_took", en=en,
-                             amount=_econ_money(took, user_id, en)))
-    if lost:
-        rows.append(_b5_text(user_id, "account_row_stolen", en=en,
-                             amount=_econ_money(lost, user_id, en)))
-    rows.append(_b5_text(user_id, "account_row_rank", en=en, medal=medal,
+    rows.append(_b5_text(user_id, "account_row_rank", en=en,
                          position=position, total=total))
     b5_card(message, _b5_text(user_id, "account", en=en), rows[0], rows[1:])
 
@@ -10793,8 +10812,8 @@ B5_COPY.update({
     "kataba_how": ("ابعت الكلمة زي ما هي",
                    "Send the whole word in one message. The word is {length} letters."),
     "kataba_answer_row": ("الإجابة ↢ <b>{word}</b>", "Answer ↢ <b>{word}</b>"),
-    "kataba_win": ("✅ صح! الكلمة <b>{word}</b> في <b>{seconds}</b> ثانية.\\nكسبت {prize} ↢ رصيدك صار {balance}.",
-                   "✅ Right! <b>{word}</b> in <b>{seconds}</b> seconds.\\nYou earned {prize} ↢ balance is now {balance}."),
+    "kataba_win": ("✅ صح! الكلمة <b>{word}</b> في <b>{seconds}</b> ثانية. كسبت {prize} ↢ رصيدك صار {balance}.",
+                   "✅ Right! <b>{word}</b> in <b>{seconds}</b> seconds. You earned {prize} ↢ balance is now {balance}."),
 })
 
 
@@ -10827,8 +10846,8 @@ def _kataba_start(message, en):
         _KATABA_ROUNDS[chat_id] = {"word": word, "started": time.time(),
                                    "expires": time.time() + KATABA_TTL,
                                    "user_id": user_id, "tries": KATABA_TRIES}
-    # Title «ك», then one line: the word to type. Nothing else.
-    send_reply(message, ui_card(_b5_text(user_id, "kataba", en=en),
+    # No «ك» heading: the word itself is the whole card.
+    send_reply(message, ui_card("",
                                 [_b5_text(user_id, "kataba_start", en=en, word=esc(word))]))
 
 
@@ -10854,7 +10873,7 @@ def _kataba_answer(message, text_value, en):
     rows = [_b5_text(user_id, "kataba_answer_row", en=en, word=esc(state["word"]))]
     rows += game_result_rows(user_id, en, seconds=elapsed, amount=amount, balance=balance,
                              refusal=refusal, game_key="kataba")
-    send_reply(message, ui_card(_b5_text(user_id, "kataba", en=en), rows))
+    send_reply(message, ui_card("", rows))
     return True
 
 
@@ -11298,7 +11317,9 @@ B7_COPY = {
     "castle_usage": ("اكتب: بناء قلعة «اسم» ↢ الرسوم {fee}.", "Send: بناء قلعة <name> ↢ the fee is {fee}."),
     "castle_exists": ("عندك قلعة بالفعل: <b>{name}</b>.", "You already have a castle: <b>{name}</b>."),
     "castle_missing": ("ما فيه قلعة باسمك ↢ اكتب بناء قلعة «اسم».", "You have no castle ↢ send بناء قلعة <name>."),
-    "castle_built": ("اتبنيت قلعة <b>{name}</b> بمستوى 1.", "Castle <b>{name}</b> was built at level 1."),
+    "castle_built": ("تم البناء", "Castle built"),
+    "castle_new_name": ("الاسم: <b>{name}</b>", "Name: <b>{name}</b>"),
+    "castle_new_level": ("المستوى: <b>1</b>", "Level: <b>1</b>"),
     "castle_upgrade_usage": ("اكتب: تطوير سور ↢ أو تطوير برج ↢ أو تطوير جيش.",
                              "Send: تطوير سور ↢ or تطوير برج ↢ or تطوير جيش."),
     "castle_upgrade_cost": ("تطوير {part} محتاج {cost} ورصيدك {balance}.",
@@ -11315,10 +11336,13 @@ B7_COPY = {
     "castle_attack_protected": ("ما تهجم على حد أعلى منك.", "You cannot raid someone above you."),
     "castle_attack_cooldown": ("⏳ انطر {wait} قبل هجوم جديد.", "⏳ Wait {wait} before another raid."),
     "castle_attack_none": ("ما فيه قلعة للعضو هذا.", "That member has no castle."),
-    "castle_attack_win": ("✅ هجومك نجح على <b>{target}</b> وخدت {gold}.",
-                          "✅ Your raid on <b>{target}</b> worked; you took {gold}."),
-    "castle_attack_lose": ("❌ هجومك فشل على <b>{target}</b> وخسرت {gold}.",
-                           "❌ Your raid on <b>{target}</b> failed; you lost {gold}."),
+    "castle_attack_win": ("تم الهجوم", "Raid done"),
+    "castle_attack_lose": ("فشل الهجوم", "Raid failed"),
+    "castle_raid_target": ("الهدف: <b>{target}</b>", "Target: <b>{target}</b>"),
+    "castle_raid_ok": ("النتيجة: نجح", "Result: success"),
+    "castle_raid_bad": ("النتيجة: فشل", "Result: failed"),
+    "castle_raid_gold": ("الذهب: <b>{gold}</b>", "Gold: <b>{gold}</b>"),
+    "castle_raid_lost": ("الخسارة: <b>{gold}</b>", "Lost: <b>{gold}</b>"),
     "castle_top_empty": ("ما فيه قلاع. ابدأ بـ: بناء قلعة «اسم».",
                          "No castles yet. Start with: بناء قلعة <name>."),
     "castle_top_row": ("{index}. {name} ↢ قوة <b>{power}</b>", "{index}. {name} ↢ power <b>{power}</b>"),
@@ -11395,8 +11419,9 @@ def b7_castle_build(message, rest, en):
             "INSERT INTO b7_castles(chat_id,user_id,name,level,walls,army,gold,created_at,last_attack_at) "
             "VALUES(?,?,?,1,1,1,0,?,0)", (int(chat_id), int(user_id), name, _b5_join_stamp()))
     log_action(chat_id, user_id, user_id, "بناء قلعة", name)
-    b5_card(message, b7_text(user_id, "castle", en=en),
-            b7_text(user_id, "castle_built", en=en, name=esc(name)))
+    b5_card(message, b7_text(user_id, "castle_built", en=en),
+            b7_text(user_id, "castle_new_name", en=en, name=esc(name)),
+            extra_rows=[b7_text(user_id, "castle_new_level", en=en)])
 
 
 def b7_castle_upgrade(message, rest, en):
@@ -11467,16 +11492,20 @@ def b7_castle_attack(message, en):
     stake = max(50, min(300, _econ_balance(chat_id, target) // 10 or 50))
     if won:
         _econ_move(chat_id, target, user_id, stake)
-        b5_card(message, b7_text(user_id, "castle", en=en),
-                b7_text(user_id, "castle_attack_win", en=en,
-                        target=member_label(chat_id, target, "member" if en else "عضو"),
-                        gold=_econ_money(stake, user_id, en)))
+        b5_card(message, b7_text(user_id, "castle_attack_win", en=en),
+                b7_text(user_id, "castle_raid_target", en=en,
+                        target=member_label(chat_id, target, "member" if en else "عضو")),
+                extra_rows=[b7_text(user_id, "castle_raid_ok", en=en),
+                            b7_text(user_id, "castle_raid_gold", en=en,
+                                    gold=_econ_money(stake, user_id, en))])
     else:
         _econ_move(chat_id, user_id, target, min(stake, _econ_balance(chat_id, user_id)))
-        b5_card(message, b7_text(user_id, "castle", en=en),
-                b7_text(user_id, "castle_attack_lose", en=en,
-                        target=member_label(chat_id, target, "member" if en else "عضو"),
-                        gold=_econ_money(stake, user_id, en)))
+        b5_card(message, b7_text(user_id, "castle_attack_lose", en=en),
+                b7_text(user_id, "castle_raid_target", en=en,
+                        target=member_label(chat_id, target, "member" if en else "عضو")),
+                extra_rows=[b7_text(user_id, "castle_raid_bad", en=en),
+                            b7_text(user_id, "castle_raid_lost", en=en,
+                                    gold=_econ_money(stake, user_id, en))])
     with db() as conn:
         conn.execute("UPDATE b7_castles SET last_attack_at=? WHERE chat_id=? AND user_id=?",
                      (time.time(), int(chat_id), int(user_id)))
@@ -12077,7 +12106,7 @@ B9_COPY = {
     "cup_row_forwards": ("المهاجمين ↤ ( {names} )", "Forwards ↤ ( {names} )"),
     "cup_row_defenders": ("المدافعين ↤ ( {names} )", "Defenders ↤ ( {names} )"),
     "cup_row_attack_note": ("قوة الهجوم = مجموع مهارة المهاجمين", "Attack strength = the forwards' skill"),
-    "cup_missing": ("ما فيه تشكيلة باسمك ↢ اكتب: ضع تشكيله", "You have no lineup ↢ send: ضع تشكيله"),
+    "cup_missing": ("ما فيه تشكيلة باسمك ↢ اكتب ضع تشكيله", "You have no lineup ↢ send ضع تشكيله"),
     "cup_deleted": ("✅ انمسحت تشكيلتك.", "✅ Your lineup was deleted."),
     "cup_join_low": ("قوة هجومك {value}، ولازم أكثر من {gate}. درّب هجومك أو ضم لاعبين أقوى.",
                      "Your attack is {value}; it must be above {gate}. Train or sign stronger players."),
@@ -12093,8 +12122,13 @@ B9_COPY = {
     "cup_challenge_usage": ("اهجم بالرد على عضو عنده تشكيلة: تحديات المباريات.",
                             "Challenge with a reply to a member who has a lineup: تحديات المباريات."),
     "cup_challenge_none": ("العضو هذا ما فيه عنده تشكيلة.", "That member has no lineup."),
-    "cup_challenge_win": ("✅ كسبت <b>{target}</b> وخدت {prize}.", "✅ You beat <b>{target}</b> and took {prize}."),
-    "cup_challenge_lose": ("❌ خسرت من <b>{target}</b> ودفعت {prize}.", "❌ You lost to <b>{target}</b> and paid {prize}."),
+    "cup_challenge_win": ("تم التحدي", "Challenge done"),
+    "cup_challenge_lose": ("خسرت التحدي", "Challenge lost"),
+    "cup_challenge_target": ("الخصم: <b>{target}</b>", "Opponent: <b>{target}</b>"),
+    "cup_challenge_won": ("النتيجة: فزت", "Result: won"),
+    "cup_challenge_lost": ("النتيجة: خسرت", "Result: lost"),
+    "cup_challenge_prize": ("الجائزة: <b>{prize}</b>", "Prize: <b>{prize}</b>"),
+    "cup_challenge_paid": ("الدفع: <b>{prize}</b>", "Paid: <b>{prize}</b>"),
     "cup_legends_empty": ("ما فيه أساطير إلى الحين. اكسب مباراة في الكأس.",
                           "No legends yet. Win a cup match."),
     "cup_legend_row": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
@@ -12289,14 +12323,18 @@ def cup_challenge(message, en):
                          "VALUES(?,?,?,?,?)",
                          (int(chat_id), int(user_id), f"أسطورة {int(mine['attack_skill'])}",
                           int(mine["attack_skill"]), _b5_join_stamp()))
-        b5_card(message, b9_text(user_id, "cup", en=en),
-                b9_text(user_id, "cup_challenge_win", en=en, target=name,
-                        prize=_econ_money(CUP_CHALLENGE_PRIZE, user_id, en)))
+        b5_card(message, b9_text(user_id, "cup_challenge_win", en=en),
+                b9_text(user_id, "cup_challenge_target", en=en, target=name),
+                extra_rows=[b9_text(user_id, "cup_challenge_won", en=en),
+                            b9_text(user_id, "cup_challenge_prize", en=en,
+                                    prize=_econ_money(CUP_CHALLENGE_PRIZE, user_id, en))])
     else:
         _econ_move(chat_id, user_id, target, CUP_CHALLENGE_PRIZE)
-        b5_card(message, b9_text(user_id, "cup", en=en),
-                b9_text(user_id, "cup_challenge_lose", en=en, target=name,
-                        prize=_econ_money(CUP_CHALLENGE_PRIZE, user_id, en)))
+        b5_card(message, b9_text(user_id, "cup_challenge_lose", en=en),
+                b9_text(user_id, "cup_challenge_target", en=en, target=name),
+                extra_rows=[b9_text(user_id, "cup_challenge_lost", en=en),
+                            b9_text(user_id, "cup_challenge_paid", en=en,
+                                    prize=_econ_money(CUP_CHALLENGE_PRIZE, user_id, en))])
     log_action(chat_id, user_id, target, "تحدي كأس", "win" if my_power >= their_power else "lose")
 
 
@@ -12776,8 +12814,8 @@ BATCH2_COPY.update({
     "letter_ask": ("الكلمة: <b>{word}</b>\nاكتب الحرف الناقص.",
                    "The word: <b>{word}</b>\nSend the missing letter."),
     "emoji_title": ("😀 اسم الإيموجي", "😀 Name the emoji"),
-    "emoji_ask": ("الإيموجي: {emoji}\nاكتب اسمه بالعربي أو الإنجليزي.",
-                  "The emoji: {emoji}\nSend its name in Arabic or English."),
+    "emoji_ask": ("الإيموجي ↢ في الرسالة اللي فوق\nالرد ↢ عربي أو إنجليزي",
+                  "The emoji ↢ in the message above\nAnswer ↢ Arabic or English"),
     "song_title": ("🎵 مين غنّاها", "🎵 Who sang it"),
     "song_ask": ("الأغنية: <b>{song}</b>\nمين اللي غنّاها؟",
                  "The song: <b>{song}</b>\nWho sang it?"),
@@ -12788,7 +12826,7 @@ BATCH2_COPY.update({
     "dice_title": ("🎲 النرد", "🎲 Dice"),
     "dice_lobby": ("اللاعبين: <b>{count}/{maximum}</b> ↢ {names}\nللدخول: نرد · للرمي: ارمي\nأول واحد يرمي 6 بيختار مين يكتمه.",
                    "Players: <b>{count}/{maximum}</b> ↢ {names}\nTo join: نرد · to roll: ارمي\nFirst to roll a 6 picks someone to mute."),
-    "dice_joined": ("{player} دخل. اللاعبين: <b>{count}/{maximum}</b>",
+    "dice_joined": ("دخل لاعب\nاللاعب: <b>{player}</b>\nاللاعبين: <b>{count}/{maximum}</b>",
                     "{player} joined. Players: <b>{count}/{maximum}</b>"),
     "dice_full": ("اللعبة كاملة بأربع لاعبين. استنوا الجولة الجاية.",
                   "The game has its four players. Wait for the next one."),
@@ -14306,9 +14344,18 @@ def _b2_round_start(message, kind, en):
             "kind": kind, "command": command, "answers": tuple(answers),
             "answer": answers[0], "deadline": now + GAME_ROUND_TTL,
         }
+    if kind == "emoji":
+        # A card row drops emoji, so the emoji goes in its own message above it.
+        try:
+            bot.send_message(chat_id, str(display))
+        except Exception:
+            logger.debug("Could not send the emoji round", exc_info=True)
+        ask_row = _b2_text(user_id, ask_key, en=en, **{field: ""})
+    else:
+        ask_row = _b2_text(user_id, ask_key, en=en, **{field: esc(display)})
     send_reply(message, ui_card(
         _b2_text(user_id, title_key, en=en),
-        [_b2_text(user_id, ask_key, en=en, **{field: esc(display)})],
+        [ask_row],
         footer=_b2_text(user_id, "game_answer_footer", en=en,
                         wait=_b2_wait(GAME_ROUND_TTL, user_id, en))))
 
@@ -17618,6 +17665,8 @@ BATCH4_COPY.update({
     "whisper_cooldown": ("انطر {wait} قبل الهمسة الجاية.", "Wait {wait} before the next whisper."),
     "whisper_long": ("الهمسة أطول من {limit} حرف. اختصرها.", "A whisper is at most {limit} characters."),
     "whisper_self": ("ما ينفع تهمس لنفسك.", "You cannot whisper to yourself."),
+    "whisper_bot_target": ("البوت ما ياخذ همس. رد على رسالة عضو واكتب «همس».",
+                           "A bot cannot take a whisper. Reply to a member's message and type همس."),
     # ── كيبورد ──
     "keyboard_add_usage": ("اكتب: اضف زر «الأمر» ↢ مثال: اضف زر كت",
                            "Send: اضف زر <command> ↢ for example: اضف زر كت"),
@@ -17748,7 +17797,10 @@ def _b4_whisper(message, rest, en):
         _b4_whisper_pick(message, reply, en)
         return
     target_user = getattr(reply, "from_user", None) if reply else None
-    if target_user is None or getattr(target_user, "is_bot", False):
+    if target_user is not None and getattr(target_user, "is_bot", False):
+        send_reply(message, _b4_text(user_id, "whisper_bot_target", en=en))
+        return
+    if target_user is None:
         send_reply(message, _b4_text(user_id, "whisper_usage", en=en))
         return
     target = int(target_user.id)
@@ -17812,8 +17864,13 @@ def _b4_whisper_pick(message, reply, en):
     user_id = int(message.from_user.id)
     chat_id = int(message.chat.id)
     author = getattr(reply, "from_user", None)
-    if author is None or getattr(author, "is_bot", False):
+    if author is None:
         send_reply(message, _b4_text(user_id, "whisper_usage", en=en))
+        return
+    # A bot is not a member: the reply has to point at a person, and the card
+    # says so before anything else happens.
+    if getattr(author, "is_bot", False):
+        send_reply(message, _b4_text(user_id, "whisper_bot_target", en=en))
         return
     target = int(author.id)
     if target == user_id:
@@ -17823,7 +17880,7 @@ def _b4_whisper_pick(message, reply, en):
     # The member is chosen by the reply; the next message he sends Joud in
     # private is the whisper itself, and it goes to that member.
     _b12_step_set(user_id, "text", chat_id=chat_id, target_id=target, target_label=name)
-    label = "Write the whisper in private" if en else "اكتب الهمسة في الخاص"
+    label = "Send it to me in private" if en else "أرسل لي في الخاص"
     kb = types.InlineKeyboardMarkup()
     try:
         username = (bot.get_me().username or "").strip()
@@ -17831,7 +17888,8 @@ def _b4_whisper_pick(message, reply, en):
         username = ""
         logger.debug("Could not read the bot username", exc_info=True)
     if username:
-        kb.add(types.InlineKeyboardButton(label, url="https://t.me/" + username + "?start=whisper"))
+        kb.add(_btn(label, url="https://t.me/" + username + "?start=whisper",
+                    style=BTN_STYLE_PRIMARY))
     bot.reply_to(message, ui_card("Whisper" if en else "همس",
                                   [("Member \u21a2 " if en else "العضو \u21a2 ") + esc(name),
                                    ("Step \u21a2 " if en else "الخطوة \u21a2 ") + label]),
@@ -17892,8 +17950,10 @@ B12_COPY = {
     "ask_text": ("الخطوة ↢ اكتب نص الهمسة", "Step ↢ send the whisper text"),
     "pick_group": ("الخطوة ↢ اختر المجموعة من الأزرار", "Step ↢ pick the group from the buttons"),
     "to_member": ("إلى ↢ {handle}", "To ↢ {handle}"),
-    "sent_title": ("انرسلت الهمسة", "Whisper sent"),
-    "sent_state": ("الحالة ↢ تنتظر العضو يفتحها", "State ↢ waiting for the member to open it"),
+    "sent_title": ("وصلت له", "Delivered"),
+    "sent_state": ("الحالة ↢ ينتظر يفتحها", "State ↢ waiting for them to open it"),
+    "opened_title": ("فتح همستك", "They opened your whisper"),
+    "opened_state": ("الحالة ↢ فتحها", "State ↢ opened"),
     "sent_group": ("المجموعة ↢ {group}", "Group ↢ {group}"),
     "refused_title": ("ما انرسلت الهمسة", "The whisper was not sent"),
     "reason_closed": ("السبب ↢ الهمس مقفّل في المجموعة هذي", "Reason ↢ whisper is off in that group"),
@@ -18152,23 +18212,40 @@ def _b12_dm(user_id, text_value, markup=None):
         return False
 
 
+def _b12_delete_quiet(message):
+    """Remove the whisper the member typed, so it does not sit in the chat."""
+    if message is None:
+        return
+    try:
+        bot.delete_messages(int(message.chat.id), [int(message.id)])
+    except Exception:
+        logger.debug("Could not delete a whisper message", exc_info=True)
+
+
 def _b12_deliver(row, title_key="whisper_title", body_key="whisper_body"):
     """Hand the whisper to its target in private, with the reply button."""
     target_id = int(row["target_id"])
     en = user_language(target_id) == "en"
-    card = ui_card(
-        _b12_text(target_id, title_key),
-        [_b12_text(target_id, "sent_group", en=en, group=esc(row["chat_title"] or row["chat_id"])),
-         _b12_text(target_id, body_key, en=en, body=esc(row["body"])),
-         _b12_text(target_id, "reply_hint", en=en)],
-    )
+    # The member gets the words and nothing around them: no card title, no
+    # sender, no group line.
+    card = esc(row["body"])
     markup = _b12_reply_markup(_btn(_b12_text(target_id, "reply_button", en=en),
                                     callback_data="whisper:flow:reply:" + str(row["token"]),
                                     style=BTN_STYLE_PRIMARY))
     if not _b12_dm(target_id, card, markup):
         return False
+    was_open = str(row["state"]) == "open"
     _b12_update(row["id"], state="delivered")
     _b12_arm_reply(target_id, row)
+    if was_open:
+        # The sender hears the moment their whisper is opened, once.
+        sender_id = int(row["sender_id"])
+        sen = user_language(sender_id) == "en"
+        _b12_dm(sender_id, ui_card(
+            _b12_text(sender_id, "opened_title", en=sen),
+            [_b12_text(sender_id, "sent_group", en=sen,
+                       group=esc(row["chat_title"] or row["chat_id"])),
+             _b12_text(sender_id, "opened_state", en=sen)]))
     return True
 
 
@@ -18250,7 +18327,9 @@ def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
     card = ui_card("عرض الهمسة", ["الهمسة ↢ لك وحدك", "الفتح ↢ من الخاص"])
     markup = _b12_reply_markup(_btn("افتح الهمسة",
                                     callback_data="whisper:flow:open:" + token,
-                                    style=BTN_STYLE_PRIMARY))
+                                    style=BTN_STYLE_PRIMARY),
+                               _btn("الرد على الهمسة",
+                                    callback_data="whisper:flow:reply:" + token))
     try:
         sent = bot.send_message(chat_id, card, reply_markup=markup,
                                 disable_web_page_preview=True)
@@ -18286,11 +18365,12 @@ def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
     return True, "ok"
 
 
-def _b12_attempt(private_chat_id, sender_id, chat_id, target_id, body):
+def _b12_attempt(private_chat_id, sender_id, chat_id, target_id, body, message=None):
     """Create, and say exactly why when it cannot be created."""
     ok, info = _b12_create(sender_id, chat_id, target_id, body, private_chat_id)
     if ok:
         _b12_step_clear(sender_id)
+        _b12_delete_quiet(message)
         return True
     if isinstance(info, tuple) and info and info[0] == "cooldown":
         _b12_refuse(private_chat_id, sender_id, "cooldown",
@@ -18390,7 +18470,7 @@ def _b12_start_command(message, rest):
         _b12_pick_group(private_chat_id, user_id, handle, body)
         return True
     chat_id, target_id = opened[0]
-    _b12_attempt(private_chat_id, user_id, chat_id, target_id, body)
+    _b12_attempt(private_chat_id, user_id, chat_id, target_id, body, message=message)
     return True
 
 
@@ -18424,7 +18504,7 @@ def _b12_step_input(message, step, text_value):
             _b12_pick_group(private_chat_id, user_id, handle, kept)
             return True
         chat_id, target_id = opened[0]
-        _b12_attempt(private_chat_id, user_id, chat_id, target_id, kept)
+        _b12_attempt(private_chat_id, user_id, chat_id, target_id, kept, message=message)
         return True
     if name == "text":
         picked_chat = int(step.get("chat_id") or 0)
@@ -18435,7 +18515,7 @@ def _b12_step_input(message, step, text_value):
             if len(text_value) > B4_WHISPER_MAX:
                 _b12_refuse(private_chat_id, user_id, "long", limit=B4_WHISPER_MAX)
                 return True
-            _b12_attempt(private_chat_id, user_id, picked_chat, picked_target, text_value)
+            _b12_attempt(private_chat_id, user_id, picked_chat, picked_target, text_value, message=message)
             return True
         handle = str(step.get("target_label") or "")
         if not handle:
@@ -18453,7 +18533,7 @@ def _b12_step_input(message, step, text_value):
             _b12_pick_group(private_chat_id, user_id, handle, text_value)
             return True
         chat_id, target_id = opened[0]
-        _b12_attempt(private_chat_id, user_id, chat_id, target_id, text_value)
+        _b12_attempt(private_chat_id, user_id, chat_id, target_id, text_value, message=message)
         return True
     if name == "group":
         bot.send_message(
@@ -18672,6 +18752,9 @@ def _b12_callback_reply(call, token):
     if str(row["state"]) == "closed" or \
             time.time() - float(row["created_at"]) > B12_WHISPER_TTL:
         bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    if str(row["state"]) == "open" and _b12_deliver(row):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "opened"))
         return
     _b12_arm_reply(user_id, row, force=True)
     bot.answer_callback_query(call.id, _b12_text(user_id, "reply_hint"))
@@ -22489,6 +22572,20 @@ def action_done_title(action, en=False):
     return (pair[0] if en else pair[1]) if pair else ""
 
 
+# «مين أكتمه؟» بدل أي صياغة رسمية: السؤال نفسه يقول للعضو يعمل إيه.
+_ASK_TARGET_VERBS = {
+    "mute": "أكتمه", "restrict": "أقيّده", "ban": "أحظره", "kick": "أطرده",
+    "warn": "أنذره", "unmute": "أفك الكتم عنه", "unban": "أفك الحظر عنه",
+    "clearwarns": "أصفّر إنذاراته", "setrole": "أغيّر رتبته", "promote": "أرقّيه",
+}
+
+
+def ask_target_text(action):
+    """The line that asks which member: plain words, never a notice."""
+    verb = _ASK_TARGET_VERBS.get(str(action or ""), "أنفّذ عليه")
+    return f"مين {verb}؟ رد على رسالته."
+
+
 def _queue_natural_admin_action(message, action_info, target_override=None):
     """Run an explicit admin command at once: one command, one action, one message.
 
@@ -22510,7 +22607,7 @@ def _queue_natural_admin_action(message, action_info, target_override=None):
     if target is None and message.reply_to_message and message.reply_to_message.from_user:
         target = message.reply_to_message.from_user.id
     if target is None:
-        send_reply(message, "حدّد العضو بالرد على رسالته؛ لن أفترض هوية الشخص المقصود.")
+        send_reply(message, ask_target_text(action))
         return True
     if int(target) == int(message.from_user.id):
         # Plain words, not a notice: the answer names the action he just tried.
@@ -29872,7 +29969,7 @@ def protect_group_messages(message):
             if extract_target_username(text):
                 send_reply(message, "لم أتعرف على هذا العضو بعد. يجب أن يكون قد أرسل رسالة في المجموعة حتى أتمكن من تحديد حسابه بأمان.")
                 return
-            send_reply(message, "حدّد العضو بالرد على رسالته؛ لن أفترض هوية الشخص المقصود.")
+            send_reply(message, ask_target_text(action_info[0] if action_info else ""))
             return
 
     # Nothing claimed this message. A short message that starts with a command
@@ -30264,7 +30361,8 @@ def sentinel_admin_markup(user_id, chat_id=None):
                  else ("ذكاء المجموعة ↢ " + ("مفعّل" if ai_on else "متوقف")))
         kb.add(_btn(label, callback_data="sentinel:toggle:group_ai_enabled",
                     style=BTN_STYLE_SUCCESS if ai_on else BTN_STYLE_DANGER))
-    kb.add(_btn("All commands §" if en else "كل الأوامر §", callback_data="sentinel:commands"))
+    # No «كل الأوامر» button: the commands are typed, and the help centre already
+    # lists them for anyone who wants the list.
     kb.add(_btn("⌂ Main menu" if en else "⌂ القائمة الرئيسية", callback_data="sentinel:home"))
     return kb
 
@@ -31146,16 +31244,19 @@ def sentinel_section_markup(chat_id, section, user_id=None):
 def about_card_text(user_id=None):
     """One About card for the group menu and the private menu: same name, same words."""
     user_id = user_id or 0
+    # The build line lives here and nowhere else.
     if user_language(user_id) == "en":
         return ui_card("About Joud ⓘ",
                        ["What ↢ group management and protection",
                         "Tools ↢ moderation, automatic protection, a log, ranks and normal talk",
-                        "Built by ↢ <code>@ix_ik</code>"],
+                        "Built by ↢ <code>@ix_ik</code>",
+                        f"Build ↢ {BUILD_TAG}"],
                        "Rights ↢ all project rights reserved")
     return ui_card("عن جود ⓘ",
                    ["وش تسوي ↢ إدارة المجموعات وحمايتها",
                     "الأدوات ↢ إشراف وحماية آلية وسجل عمليات ورتب، وكلام عادي مع جود",
-                    "التطوير ↢ <code>@ix_ik</code>"],
+                    "التطوير ↢ <code>@ix_ik</code>",
+                    f"النسخة ↢ {BUILD_TAG}"],
                    "الحقوق ↢ جميع حقوق المشروع محفوظة لصاحبه")
 
 
@@ -31480,8 +31581,6 @@ def private_group_section_view(user_id, chat_id, section):
                     callback_data=f"privategroup:people:{chat_id}"),
                _btn("Activity log \u22ef" if en else "سجل العمليات \u22ef",
                     callback_data=f"privategroup:logs:{chat_id}"))
-        kb.add(_btn("All commands \u00a7" if en else "كل الأوامر \u00a7",
-                    callback_data=f"privategroup:commands:{chat_id}"))
         kb.row(back, main_menu)
         return sentinel_admin_text(chat_id, user_id), kb
     if section == "guide":
