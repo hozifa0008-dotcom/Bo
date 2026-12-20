@@ -176,7 +176,7 @@ MAX_MESSAGE_LENGTH = 4000
 BOT_VERSION = "2.0.0"
 # Stamped on every build I hand over: it shows in «عن جود», so the running file
 # can be identified without opening the host.
-BUILD_TAG = "2026-12-20 11.24"
+BUILD_TAG = "2026-12-20 11.55"
 PROJECT_OWNER_ID = 7579616633
 PROJECT_OWNER_USERNAME = "ix_ik"
 
@@ -5451,8 +5451,16 @@ def _econ_wallet_card(message, target_id, en):
                                  bank=esc(account["bank"])))
             rows.append(_b5_text(user_id, "account_row_card", en=en,
                                  card=esc(account["card_type"])))
-    title = _econ_text(user_id, "wallet_member_title" if target_id != user_id else "wallet_title", en=en)
-    send_reply(message, ui_card(title, rows))
+    # One line, the way the reference bot answers «فلوس»: the money and its
+    # emoji, nothing else.
+    name = esc(ui_member_name(chat_id, target_id, "عضو"))
+    if target_id == user_id:
+        line = ("Your money ↢ <b>%s</b> 💸" % _econ_money(balance, user_id, en)) if en else \
+               ("فلوسك ↢ <b>%s</b> 💸" % _econ_money(balance, user_id, en))
+    else:
+        line = ("Their money ↢ <b>%s</b> 💸" % _econ_money(balance, user_id, en)) if en else \
+               ("فلوسه ↢ <b>%s</b> 💸" % _econ_money(balance, user_id, en))
+    send_reply(message, ui_card("", [line]))
 
 
 def _economy_wallet_command(message, rest, allow_target=False):
@@ -9118,7 +9126,7 @@ def b5_card(message, action, result, extra_rows=None, en=None):
     name = esc(ui_member_name(message.chat.id, user_id, "member" if en else "عضو"))
     # Short and flat: who did it, what came back, and nothing that repeats the
     # command the member just typed. The action name stays in the audit log.
-    rows = [f"{'Member' if en else 'العضو'}: <b>{name}</b>", result]
+    rows = [result]
     rows.extend(extra_rows or [])
     # A card starts with its own title, never with the bot's name: the name only
     # appears in the greeting reply.
@@ -18311,11 +18319,10 @@ def _b12_deliver(row, title_key="whisper_title", body_key="whisper_body"):
         # The sender hears the moment their whisper is opened, once.
         sender_id = int(row["sender_id"])
         sen = user_language(sender_id) == "en"
+        reader = esc(ui_member_name(int(row["chat_id"]), target_id, "عضو"))
         _b12_dm(sender_id, ui_card(
-            _b12_text(sender_id, "opened_title", en=sen),
-            [_b12_text(sender_id, "sent_group", en=sen,
-                       group=esc(row["chat_title"] or row["chat_id"])),
-             _b12_text(sender_id, "opened_state", en=sen)]))
+            "Your whisper was read" if sen else "تمت قراءة الهمسة .. بنجاح",
+            [("By ↢ " if sen else "من قبل ↢ ") + reader]))
     return True
 
 
@@ -18394,8 +18401,10 @@ def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
 
     token = secrets.token_urlsafe(6)
     title = _b12_chat_title(chat_id)
-    card = ui_card("عرض الهمسة", ["الهمسة ↢ لك وحدك", "الفتح ↢ من الخاص"])
-    markup = _b12_reply_markup(_btn("افتح الهمسة",
+    target_name = esc(ui_member_name(chat_id, target_id, "عضو"))
+    sender_name = esc(ui_member_name(chat_id, sender_id, "عضو"))
+    card = ui_card("", ["الهمسة لـ ↢ " + target_name, "من ↢ " + sender_name])
+    markup = _b12_reply_markup(_btn("رؤية الهمسة",
                                     callback_data="whisper:flow:open:" + token,
                                     style=BTN_STYLE_PRIMARY),
                                _btn("الرد على الهمسة",
@@ -18428,9 +18437,8 @@ def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
     log_action(chat_id, sender_id, None, "همسة", "عبر الخاص", reason="whisper")
     bot.send_message(
         int(private_chat_id),
-        ui_card(_b12_text(sender_id, "sent_title"),
-                [_b12_text(sender_id, "sent_group", group=esc(title)),
-                 _b12_text(sender_id, "sent_state")]),
+        ("Your whisper was sent to <b>%s</b>." % target_name) if user_language(sender_id) == "en"
+        else ("تم ارسال همستك لـ <b>%s</b> بنجاح." % target_name),
         parse_mode="HTML", disable_web_page_preview=True)
     return True, "ok"
 
@@ -30229,13 +30237,26 @@ CARD_FIELD_MARK = "↢"
 CARD_FIELD_PREFIX = "◈"
 
 
+_TRAILING_EMOJI_RE = re.compile(
+    r"\s*([\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF]\uFE0F?)\s*$")
+
+
 def _plain_card_line(text):
-    """A card line is plain text: no bold tags, no emoji, no stray spaces."""
+    """A card line is plain text: no bold tags, no emoji, no stray spaces.
+
+    One emoji at the very end is kept: the owner writes the value with its
+    symbol after it, like «2,525 جنيه 💸».
+    """
     text = str(text).replace("<b>", "").replace("</b>", "")
     text = text.replace("<i>", "").replace("</i>", "")
+    tail = ""
+    match = _TRAILING_EMOJI_RE.search(text)
+    if match:
+        tail = " " + match.group(1)
+        text = text[:match.start()]
     text = _EMOJI_ANY_RE.sub("", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
-    return text.rstrip()
+    return text.rstrip() + tail
 
 
 def card_field(row):
@@ -30337,10 +30358,10 @@ def ui_card(title, rows=None, footer=None, bold_title=True):
     per line. No bot name, no ❖ marks, no bullets, no parentheses, no divider,
     no timestamp, no zero line and no dash line.
     """
-    # A card of one line is that line: the heading only earns its place when
-    # there is something under it to read.
+    # No heading on any card: every answer is the fact itself, one
+    # «label ↢ value» per line, the way the owner asked for the whole bot.
     kept = [row for row in (rows or []) if row]
-    heading = card_title(title) if len(kept) > 1 else ""
+    heading = ""
     if heading and bold_title:
         heading = f"<b>{heading}</b>"
     lines = [heading] if heading else []
