@@ -176,7 +176,7 @@ MAX_MESSAGE_LENGTH = 4000
 BOT_VERSION = "2.0.0"
 # Stamped on every build I hand over: it shows in «عن جود», so the running file
 # can be identified without opening the host.
-BUILD_TAG = "2026-12-20 11.55"
+BUILD_TAG = "2026-12-20 17.58"
 PROJECT_OWNER_ID = 7579616633
 PROJECT_OWNER_USERNAME = "ix_ik"
 
@@ -1886,7 +1886,9 @@ LOG_ACTION_EN = {
     "تعديل القوانين": "Rules edited", "تعديل القوانين من لوحة التحكم": "Rules edited from the panel",
     "تعديل القوانين من الخاص": "Rules edited in private",
     "قفل الدردشة": "Chat locked", "فتح الدردشة": "Chat unlocked",
-    "قفل عرض القوانين": "Rules display turned off", "فتح عرض القوانين": "Rules display turned on",
+    "قفل عرض القوانين": "Rules turned off", "فتح عرض القوانين": "Rules turned on",
+    "قفل القوانين": "Rules turned off", "فتح القوانين": "Rules turned on",
+    "إيقاف القوانين": "Rules turned off", "تفعيل القوانين": "Rules turned on",
     "حذف جماعي": "Bulk delete", "حذف تلقائي": "Automatic delete",
     "كتم تلقائي بعد الإنذارات": "Automatic mute after warnings",
     "طرد تلقائي بعد الإنذارات": "Automatic kick after warnings",
@@ -2324,7 +2326,7 @@ LEGACY_EN = {
 "ما فيه مسابقة مفتوحة الحين.": "There is no open challenge right now.",
 "الإجابة ما هي صحيحة، جرّب مرة ثانية.": "That answer is not correct; try again.",
 "إجابتك صحيحة ↢ نقاط المسابقة انسجلت لك قبل كذا.": "Your answer is right ↢ the challenge points were already recorded for you.",
-"تم إيقاف عرض القوانين حاليًا.": "Showing the rules is off right now.",
+"القوانين متوقفة حاليًا.": "The rules are off right now.",
 "انتهت صلاحية الهمسة، اطلبها من جديد.": "The whisper expired; send it again.",
 "أرسلتها لك في الخاص.": "I sent it to you in private.",
 "افتح محادثة جود في الخاص مرة واحدة، وبعدها أقدر أرسلها لك.": "Open the private chat with Joud once, then I can send it to you.",
@@ -2373,7 +2375,7 @@ LEGACY_EN = {
 "أرسل النص المطلوب في هذه الخطوة، أو /cancel للإلغاء.": "Send the text this step asks for, or /cancel to stop.",
 "انتهت هذه الخطوة أو لم تعد صالحة. افتح القسم وابدأ من جديد.": "This step expired or is no longer valid. Open the section and start again.",
 "حدث خطأ أثناء تنفيذ الخدمة. أُلغيت العملية؛ حاول مرة أخرى من القائمة.": "An error stopped the service. The action was cancelled; try again from the menu.",
-"تم قفل عرض القوانين.": "Showing the rules was turned off.",
+"تم إيقاف القوانين.": "The rules were turned off.",
 "تعذر تحديث القائمة. أعد فتحها باستخدام /panel.": "The menu could not be refreshed. Reopen it with /panel.",
 "الأمر هذا للمشرفين.": "This is for administrators.",
 "على هونك، هذا مطوّر جود 😏": "Easy there, this is Joud's developer 😏",
@@ -3459,6 +3461,10 @@ def start(message):
 
         _b12_start_delivery(message, start_arg)
         clear_extra_service_state(message.from_user.id)
+        # Any /start that is not the whisper deep link ends a guided whisper, so
+        # the next ordinary message in private is never read as whisper words.
+        if not start_arg.startswith("whisper"):
+            _b12_step_clear(message.from_user.id)
         # «همس» sends the member here to write the whisper: the prompt is the
         # words, not the welcome screen.
         if start_arg.startswith("whisper"):
@@ -3845,7 +3851,7 @@ def help_page_text(user_id, page):
         "<b>1. إضافة البوت وتفعيله</b>\nافتح المحادثة الخاصة مع البوت، واضغط «إضافة جود إلى مجموعة»، ثم اختر مجموعتك. بعد ذلك رقِّ جود إلى مشرف وامنحه الصلاحيات اللازمة للوظائف التي تريد استخدامها.\n\n"
         "<b>2. فتح لوحة التحكم</b>\nافتح لوحة التحكم من زر «الإدارة ⚙» في قائمة المجموعة، أو اكتب <code>/panel</code> داخل المجموعة. اللوحة للمشرفين. اختر القسم المطلوب، ثم استخدم الأزرار لتغيير الإعدادات.\n\n"
         "<b>3. إدارة إعدادات المجموعة</b>\nافتح القسم المناسب، ثم اضغط على الإعداد لتفعيله أو إيقافه. تظهر حالة الإعداد على الزر، وتُحفظ التغييرات تلقائيًا.\n\n"
-        "<b>4. استخدام الأوامر المباشرة</b>\nلإدارة عضو، رد على رسالته واكتب الكلمة: «إنذار» للإنذار، «كتم» للكتم، «فك الكتم» لإلغاء الكتم، «حظر» للحظر، «فك الحظر»، «طرد» للطرد، «تصفير الإنذارات». ولعرض القوانين اكتب «القوانين».\n\n<b>5. الحماية من غير اللوحة</b>\nكل حماية لها أمر مكتوب داخل المجموعة: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار ↢ وكتم وحظر وطرد وأضدادهم. الأمر الواحد يغيّر شيء واحد ويرد برسالة واحدة."),
+        "<b>4. استخدام الأوامر المباشرة</b>\nلإدارة عضو، رد على رسالته واكتب الكلمة: «إنذار» للإنذار، «كتم» للكتم، «فك الكتم» لإلغاء الكتم، «حظر» للحظر، «فك الحظر»، «طرد» للطرد، «تصفير الإنذارات». وللقوانين اكتب «القوانين».\n\n<b>5. الحماية من غير اللوحة</b>\nكل حماية لها أمر مكتوب داخل المجموعة: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار ↢ وكتم وحظر وطرد وأضدادهم. الأمر الواحد يغيّر شيء واحد ويرد برسالة واحدة."),
       "management": (
         "<b>Group management and protection</b>\n\n"
         "<b>Protection settings</b>\nUse the Protection section in the menu to enable or disable the available link, word, repetition, and media restrictions. The bot needs permission to delete messages for deletion-based protection.\n\n"
@@ -16343,7 +16349,7 @@ def show_rules(message):
         return
     if not setting(message.chat.id, "rules_enabled", 1):
         send_reply(message, localized(message.from_user.id,
-            "تم إيقاف عرض القوانين بقرار من إدارة المجموعة.",
+            "تم إيقاف القوانين بقرار من إدارة المجموعة.",
             "Group admins have turned off rule display."))
         return
     en = user_language(message.from_user.id) == "en"
@@ -16426,7 +16432,7 @@ def bot_added_group_callback(call):
         return
     if call.data.startswith("addedrules:"):
         if not setting(chat_id, "rules_enabled", 1):
-            bot.answer_callback_query(call.id, "تم إيقاف عرض القوانين حاليًا.", show_alert=True)
+            bot.answer_callback_query(call.id, "القوانين متوقفة حاليًا.", show_alert=True)
             return
         rules = rules_text_for(call.from_user.id, en, setting(chat_id, "rules", ""))
         bot.answer_callback_query(call.id)
@@ -16616,7 +16622,7 @@ B4_SHOP_UNITS_MAX = 10
 B4_SHOP_ITEMS_MAX = 10
 B4_SHOP_NAME_MAX = 20
 B4_STEAL_COOLDOWN = 300
-B4_WHISPER_COOLDOWN = 30
+B4_WHISPER_COOLDOWN = 0                 # no wait between whispers
 B4_WHISPER_MAX = 300
 B4_CONFESS_COOLDOWN = 120
 B4_CONFESS_MAX = 300
@@ -18007,7 +18013,7 @@ def whisper_dm_callback(call):
 B12_HEADS = frozenset({"همس", "اهمس", "همسه", "همسة"})
 B12_STEP_TTL = 900                    # 15 minutes to finish a guided step
 B12_REPLY_TTL = 900                   # 15 minutes to answer an opened whisper by typing
-B12_WHISPER_TTL = 7 * 24 * 3600       # an unopened whisper waits a week
+B12_WHISPER_TTL = 10 * 365 * 24 * 3600  # an unopened whisper never expires
 B12_MAX_EXCHANGES = 6                 # replies in one thread, then it closes
 B12_RATE_WINDOW = 3600
 B12_RATE_MAX = 12                     # whispers one member may open in an hour
@@ -18391,8 +18397,16 @@ def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
         return False, "bot"
     if str(getattr(member, "status", "") or "") in ("left", "kicked"):
         return False, "not_member"
-    if _b12_open_whisper_of(sender_id, chat_id):
-        return False, "busy"
+    # A whisper that has not been opened yet does not block the next one: it is
+    # retired and the new whisper takes its place. Blocking said «عندك همسة
+    # مفتوحة» and left the sender with nothing he could do about it.
+    try:
+        with db() as conn:
+            conn.execute("UPDATE b12_whispers SET state='closed', updated_at=? "
+                         "WHERE chat_id=? AND sender_id=? AND state IN ('open','delivered')",
+                         (time.time(), int(chat_id), int(sender_id)))
+    except Exception:
+        logger.debug("Could not retire an older whisper", exc_info=True)
     if _b12_rate_blocked(sender_id):
         return False, "rate"
     claimed, left = _b2_claim(chat_id, sender_id, "b4whisper", B4_WHISPER_COOLDOWN)
@@ -30007,8 +30021,8 @@ def protect_group_messages(message):
                 return
             enabled = 0 if rules_intent == "lock" else 1
             set_setting(chat_id, "rules_enabled", enabled)
-            log_action(chat_id, user_id, None, "قفل عرض القوانين" if not enabled else "فتح عرض القوانين", "natural-language")
-            send_reply(message, "تم قفل عرض القوانين." if not enabled else "تم فتح عرض القوانين.")
+            log_action(chat_id, user_id, None, "إيقاف القوانين" if not enabled else "تفعيل القوانين", "natural-language")
+            send_reply(message, "تم إيقاف القوانين." if not enabled else "تم تفعيل القوانين.")
             return
 
 
@@ -30546,7 +30560,7 @@ def sentinel_admin_markup(user_id, chat_id=None):
         ai_on = bool(int(setting(int(chat_id), "group_ai_enabled", 0) or 0))
         label = (("Group AI ↢ " + ("on" if ai_on else "off")) if en
                  else ("ذكاء المجموعة ↢ " + ("مفعّل" if ai_on else "متوقف")))
-        kb.add(_btn(label, callback_data="sentinel:toggle:group_ai_enabled",
+        kb.add(_btn(label, callback_data="sentinel:toggle:group_ai_enabled:admin",
                     style=BTN_STYLE_SUCCESS if ai_on else BTN_STYLE_DANGER))
     # The owner is the only one who opens and closes a feature.
     if chat_id is not None and _b4_owner(int(chat_id), user_id):
@@ -31004,7 +31018,7 @@ SLASH_COMMAND_GROUPS = (
         ("/setwarnlimit", "حد الإنذارات من 1 إلى 3", "Warning limit, 1 to 3"),
         ("/setmaxlength", "أقصى طول للرسالة", "Maximum message length"),
         ("/setrules", "كتابة قوانين المجموعة", "Write the group rules"),
-        ("/rules", "عرض القوانين", "Show the group rules"),
+        ("/rules", "القوانين", "Group rules"),
         ("/settings", "كل إعدادات المجموعة", "Every group setting"),
         ("/stats", "إحصائيات المجموعة", "Group statistics"),
         ("/logs", "آخر عمليات الإشراف", "Recent moderation actions"),
@@ -31158,7 +31172,7 @@ SENTINEL_SECTIONS = {
         ("lock_animations", "قفل الصور المتحركة"), ("lock_contacts", "قفل جهات الاتصال"),
         ("lock_locations", "قفل المواقع"), ("lock_polls", "قفل الاستطلاعات"),
     ]),
-    "community": ("تجربة المجموعة", [("welcome", "رسائل الترحيب"), ("goodbye", "رسائل المغادرة"), ("rules_enabled", "عرض القوانين")]),
+    "community": ("تجربة المجموعة", [("welcome", "رسائل الترحيب"), ("goodbye", "رسائل المغادرة"), ("rules_enabled", "تفعيل القوانين")]),
 }
 
 # The two switches that act on joins, not on messages: they sit with the other
@@ -31393,7 +31407,7 @@ SECTION_EN = {
    "lock_animations":"Lock animated images", "lock_contacts":"Lock contacts", "lock_locations":"Lock locations",
    "lock_polls":"Lock polls"
  }),
- "community": ("Group experience", {"welcome":"Welcome messages", "goodbye":"Goodbye messages", "rules_enabled":"Show group rules"}),
+ "community": ("Group experience", {"welcome":"Welcome messages", "goodbye":"Goodbye messages", "rules_enabled":"Enable group rules"}),
 }
 
 def localized(user_id, ar, en):
@@ -31581,7 +31595,7 @@ def _private_group_list_view(user_id, page=0):
 
 
 def _panel_setting_section(key):
-    # «عرض القوانين» is a switch inside «المجموعة»: tapping it turns the rules on
+    # «تفعيل القوانين» is a switch inside «المجموعة»: tapping it turns the rules on
     # or off and stays on the same page. It never jumps to the rules screen.
     if key == "rules_enabled":
         return "community"
@@ -31760,7 +31774,7 @@ def private_group_section_view(user_id, chat_id, section):
         rules_on = bool(setting(chat_id, "rules_enabled", 1))
         rules = rules_text_for(user_id, en, setting(chat_id, "rules", ""))
         status = ("Enabled" if rules_on else "Disabled") if en else ("مفعّلة" if rules_on else "متوقفة")
-        kb.add(_btn(("Disable rules display" if rules_on else "Enable rules display") if en else ("إيقاف عرض القوانين" if rules_on else "تفعيل عرض القوانين"),
+        kb.add(_btn(("Disable rules" if rules_on else "Enable rules") if en else ("إيقاف القوانين" if rules_on else "تفعيل القوانين"),
                     callback_data=f"privategroup:toggle:{chat_id}:rules_enabled"))
         kb.add(_btn("\u270f\ufe0f Edit rules" if en else "\u270f\ufe0f تعديل القوانين",
                     callback_data=f"privategroup:rules_edit:{chat_id}"))
@@ -32157,10 +32171,20 @@ def _sentinel_callback_impl(call):
             write_protection_setting(chat_id, key, new_value)
         bot.answer_callback_query(call.id, localized(actor_id, "تم تحديث الإعداد وحفظه.", "Setting updated and saved."))
 
-        # A switch returns the panel to the page above it: «المزيد» steps back to
-        # «الحماية», and a section steps back to the main menu.
+        # A switch stays on the page it was pressed on: the card redraws with the
+        # new state and every other button keeps working. Nothing jumps back to
+        # the main menu, so a run of switches is a run of taps, not a run of menus.
         origin = data[3] if len(data) > 3 else ""
-        page = "security" if origin == "more" else "home"
+        if origin == "more":
+            page = "security_more"
+        elif origin in {"security", "security_more", "community", "admin", "rules"}:
+            page = origin
+        elif section == "security":
+            page = "security"
+        elif section in {"community", "admin"}:
+            page = section
+        else:
+            page = "home"
     else:
         bot.answer_callback_query(call.id)
     if page == "home":
@@ -32174,9 +32198,9 @@ def _sentinel_callback_impl(call):
                              ("Status: enabled" if rules_on else "Status: disabled") if en else
                              ("الحالة: مفعّلة" if rules_on else "الحالة: متوقفة"))
         markup = types.InlineKeyboardMarkup(row_width=1)
-        toggle = (("Disable rules display" if rules_on else "Enable rules display") if en else
-                  ("إيقاف عرض القوانين" if rules_on else "تفعيل عرض القوانين"))
-        markup.add(_btn(toggle, callback_data="sentinel:toggle:rules_enabled"))
+        toggle = (("Disable rules" if rules_on else "Enable rules") if en else
+                  ("إيقاف القوانين" if rules_on else "تفعيل القوانين"))
+        markup.add(_btn(toggle, callback_data="sentinel:toggle:rules_enabled:rules"))
         markup.add(_btn("✏️ Edit rules" if en else "✏️ تعديل القوانين", callback_data="sentinel:rules_edit"))
         markup.add(ui_back_button(actor_id))
     elif page == "features":
@@ -32282,7 +32306,11 @@ def _sentinel_callback_impl(call):
         back_label = "Main menu ‹" if user_language(actor_id) == "en" else "القائمة الرئيسية ‹"
         markup = types.InlineKeyboardMarkup().add(_btn(back_label, callback_data="sentinel:home"))
     else:
-        text_value, markup = sentinel_panel_text(chat_id,actor_id), sentinel_home_markup(actor_id, chat_id)
+        # A button this panel does not know says so and leaves the card exactly
+        # where it is. It used to redraw the main menu, so one stray tap looked
+        # like the panel had thrown the reader back a step.
+        bot.answer_callback_query(call.id, localized(actor_id, "هذا الزر غير معروف.", "Unknown button."))
+        return
     if not edit_panel_message(chat_id, msg.message_id, text_value, markup):
         try:
             bot.answer_callback_query(call.id, "تعذر تحديث القائمة. أعد فتحها باستخدام /panel.", show_alert=True)
