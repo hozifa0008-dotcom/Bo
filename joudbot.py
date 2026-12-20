@@ -176,7 +176,7 @@ MAX_MESSAGE_LENGTH = 4000
 BOT_VERSION = "2.0.0"
 # Stamped on every build I hand over: it shows in «عن جود», so the running file
 # can be identified without opening the host.
-BUILD_TAG = "2026-12-20 08.58"
+BUILD_TAG = "2026-12-20 11.24"
 PROJECT_OWNER_ID = 7579616633
 PROJECT_OWNER_USERNAME = "ix_ik"
 
@@ -1916,7 +1916,8 @@ def log_timestamp(value):
         moment = moment.astimezone(ZoneInfo(LOG_ZONE))
     except Exception:
         logger.debug("Could not convert an audit stamp to %s", LOG_ZONE, exc_info=True)
-    return moment.strftime("%Y-%m-%d %H:%M")
+    # A dot, not a colon: a colon in a card row makes card_field split the line.
+    return moment.strftime("%Y-%m-%d %H.%M")
 
 
 def log_action_label(action, en=False):
@@ -1952,23 +1953,57 @@ def mod_log_rows(chat_id, limit=10):
         ).fetchall()
 
 
-def log_entry_line(chat_id, row, en=False):
-    """One audit row: time · action · member by name · the detail, all separated.
+_SETTING_LABELS = {}
 
-    The member is named the way the group sees them, with the numeric id kept
-    as a secondary detail so a name that repeats in a group is still unambiguous.
-    """
+
+def _setting_label(key):
+    """A setting key as the member reads it in the panel."""
+    if not _SETTING_LABELS:
+        try:
+            for _section, (_title, items) in SENTINEL_SECTIONS.items():
+                for item_key, label in items:
+                    _SETTING_LABELS.setdefault(item_key, label)
+        except NameError:
+            logger.debug("Panel sections are not built yet", exc_info=True)
+        _SETTING_LABELS.setdefault("group_ai_enabled", "الذكاء الاصطناعي")
+        _SETTING_LABELS.setdefault("b4_whisper", "الهمس")
+        _SETTING_LABELS.setdefault("b4_confess", "كرسي الاعتراف")
+        _SETTING_LABELS.setdefault("games", "الألعاب")
+    return _SETTING_LABELS.get(str(key or ""), str(key or ""))
+
+
+def _log_detail_text(details, en=False):
+    """A stored detail as words: a switch's own name and its state, never a key."""
+    text_value = str(details or "").strip()
+    match = re.match(r"^([A-Za-z0-9_]+)=(\d+)$", text_value)
+    if not match:
+        return text_value
+    label = _setting_label(match.group(1))
+    on = match.group(2) != "0"
+    state = ("on" if on else "off") if en else ("مفعّل" if on else "متوقف")
+    return f"{label} ↢ {state}"
+
+
+def log_entry_line(chat_id, row, en=False):
+    """One audit row: what happened and when, then who did it and the detail."""
     entry = dict(row)
-    parts = [log_timestamp(entry.get("created_at"))]
-    parts.append(log_action_label(entry.get("action"), en))
+    head = "• " + log_timestamp(entry.get("created_at"))
+    action = log_action_label(entry.get("action"), en)
+    if action:
+        head += " · " + action
+    tail = []
     target_id = entry.get("target_id")
     if target_id:
-        name = esc(ui_member_name(chat_id, int(target_id)))
-        parts.append(f"{name} <code>{int(target_id)}</code>")
-    details = str(entry.get("details") or "").strip()
+        name = str(ui_member_name(chat_id, int(target_id)) or "").strip()
+        # A name that never resolves is left out: a bare id is not a member.
+        if name and not name.isdigit():
+            tail.append(esc(name))
+    details = _log_detail_text(entry.get("details"), en)
     if details:
-        parts.append(esc(details))
-    return "• " + " · ".join(part for part in parts if part)
+        tail.append(esc(details))
+    if tail:
+        return head + "\n" + " · ".join(tail)
+    return head
 
 
 def _insert_action(conn, chat_id, actor_id, target_id, action, details,
@@ -2527,7 +2562,7 @@ def pending_rules_text_handler(message):
 # command. The pending entry expires, and it is consumed before any other text
 # handler can treat the message as chat.
 ROLE_INFO = {
-    "owner": ("المالك 👑", 100),
+    "owner": ("مالك أساسي", 100),
     "cofounder": ("الشريك المؤسس ⚜️", 90),
     "sudo": ("المشرف الأعلى 🛡️", 80),
     "admin": ("المدير 👮", 70),
@@ -3424,6 +3459,14 @@ def start(message):
 
         _b12_start_delivery(message, start_arg)
         clear_extra_service_state(message.from_user.id)
+        # «همس» sends the member here to write the whisper: the prompt is the
+        # words, not the welcome screen.
+        if start_arg.startswith("whisper"):
+            step = _b12_step_get(message.from_user.id)
+            if step is not None and str(step.get("step")) == "text":
+                bot.send_message(message.chat.id,
+                                 "Send your message now." if en else "أرسل رسالتك الآن.")
+                return
         if start_arg == "groups":
             text_value, markup = _private_group_list_view(message.from_user.id, 0)
             bot.send_message(message.chat.id, text_value, reply_markup=markup)
@@ -4845,11 +4888,11 @@ ECONOMY_COPY = {
  'transfer_ok': ('✅ حوّلت <b>{amount}</b> إلى {name}.\nرصيدك الآن: <b>{balance}</b>.', '✅ You sent <b>{amount}</b> to {name}.\nYour balance now: <b>{balance}</b>.'),
  'rich_title': ('ترتيب الثروة', 'Wealth ranking'),
  'rich_empty': ('إلى الحين محدش استخدم نظام الفلوس في المجموعة. اكتب ف تبدأ.', 'Nobody has used the money system yet. Send "money" to start.'),
- 'rich_row': ('{place} ↢ {name} ↢ {wealth}', '{place} ↢ {name} ↢ {wealth}'),
+ 'rich_row': ('{place}: <b>{name}</b>\nالثروة: <b>{wealth}</b>', '{place}: <b>{name}</b>\nWealth: <b>{wealth}</b>'),
  'rich_footer': ('الترتيب بالثروة من الأعلى للأقل، وبيشمل الأعضاء اللي استخدموا نظام الفلوس.', 'Ranked by wealth, highest first, among members who have used the money system.'),
- 'games_locked': ('🔒 <b>الألعاب مقفولة</b>\nالاستثمار والحظ والنادي مقفلة بقرار من إدارة المجموعة.\nالرصيد والراتب والتحويل والمتجر تشتغل عادي.', '🔒 <b>The games are closed</b>\nInvesting, luck and clubs are switched off by the group administrators.\nBalance, salary, transfers and the shop still work.'),
- 'games_off': ('🔒 <b>قفلت الألعاب</b>\nالاستثمار والحظ والنادي انقفلوا.\nالرصيد والراتب والتحويل والمتجر تشتغل عادي.\nلفتحهم: فتح الألعاب.', '🔒 <b>Games closed</b>\nInvesting, luck and clubs are now off.\nBalance, salary, transfers and the shop still work.\nTo reopen them: "unlock games".'),
- 'games_on': ('🔓 <b>فتحت الألعاب</b>\nالاستثمار والحظ والنادي تشتغل مرة ثانية.', '🔓 <b>Games reopened</b>\nInvesting, luck and clubs work again.'),
+ 'games_locked': ('الألعاب مقفولة في المجموعة', 'The games are closed in this group'),
+ 'games_off': ('تم قفل الألعاب', 'Games closed'),
+ 'games_on': ('تم فتح الألعاب', 'Games opened'),
  'games_usage': ('اكتب: قفل الألعاب أو فتح الألعاب.', 'Type "lock games" or "unlock games".'),
  'help_title': ('📖 أوامر الفلوس', '💰 Money commands'),
  'help_footer': ('اكتب اق في أي وقت تشوف القائمة', 'Send اق any time for this list'),
@@ -5201,10 +5244,11 @@ def _econ_move(chat_id, from_id, to_id, amount):
 # A win pays a small amount, a fast win pays a little more, and the wallet is
 # protected from farming two ways: a short window between two prizes in the same
 # game, and a daily cap per member per game. Losing never costs anything.
-GAME_PRIZE_BASE = 5
-GAME_PRIZE_SPEED_MAX = 5
-GAME_PRIZE_DAILY_CAP = 30
-GAME_PRIZE_WINDOW = 15 * 60
+GAME_PRIZE_MIN = 3
+GAME_PRIZE_MAX = 30
+GAME_PRIZE_DAILY_CAP = 10 ** 9
+GAME_PRIZE_WINDOW = 0
+GAME_ROUND_SECONDS = 100
 
 GAME_PRIZE_COPY = {
     # Every result line is «label ↢ value» like the rest of the card: a bare
@@ -5216,7 +5260,10 @@ GAME_PRIZE_COPY = {
               "Prize ↢ {amount}\nYour money ↢ {balance}"),
     "no_prize": ("الجائزة ↢ لا شيء هالمرة\nفلوسك ↢ {balance}",
                  "Prize ↢ nothing this time\nYour money ↢ {balance}"),
-    "window": ("الجائزة الجاية ↢ {wait}", "Next prize ↢ in {wait}"),
+    "balance_only": ("فلوسك ↢ {balance}", "Your money ↢ {balance}"),
+    "won_noprize": ("النتيجة ↢ صح، بس الجايزة خلصت النهاردة", "Result ↢ right, but today's prize is used up"),
+    "correct_noprize": ("النتيجة ↢ إجابة صحيحة، بس الجايزة خلصت النهاردة",
+                        "Result ↢ correct, but today's prize is used up"),
     "cap": ("حد جايزة {game} اليوم ↢ وصلت", "Today's {game} prize limit ↢ reached"),
 }
 GAME_PRIZE_NAMES = {
@@ -5250,16 +5297,17 @@ def _game_prize_text(user_id, key, en=None, **fields):
 
 
 def _game_prize_amount(seconds=None):
-    """A small, fixed prize; a timed game pays a little more for speed."""
-    amount = GAME_PRIZE_BASE
-    if seconds is not None:
-        try:
-            elapsed = max(0, int(seconds))
-        except (TypeError, ValueError):
-            elapsed = 0
-        # Full bonus under 3 seconds, one less every 3 seconds after that.
-        amount += max(0, GAME_PRIZE_SPEED_MAX - elapsed // 3)
-    return max(1, amount)
+    """A prize from {minimum} to {maximum}: the faster the answer, the bigger."""
+    if seconds is None:
+        return GAME_PRIZE_MIN
+    try:
+        elapsed = max(0, int(seconds))
+    except (TypeError, ValueError):
+        elapsed = 0
+    if elapsed >= GAME_ROUND_SECONDS:
+        return GAME_PRIZE_MIN
+    span = GAME_PRIZE_MAX - GAME_PRIZE_MIN
+    return GAME_PRIZE_MAX - (span * elapsed) // GAME_ROUND_SECONDS
 
 
 def award_game_prize(chat_id, user_id, game_key, seconds=None, en=None,
@@ -5306,8 +5354,14 @@ def award_game_prize(chat_id, user_id, game_key, seconds=None, en=None,
 def game_result_rows(user_id, en, seconds=None, amount=0, balance=0, refusal="",
                      game_key=None, won=True):
     """The three result lines every game shows: the result, the time, the money."""
-    rows = [_game_prize_text(user_id, "correct" if game_key in
-                             {"letter", "emoji", "song", "capital", "proverb", "soalef"} else "won", en=en)]
+    paid = bool(amount)
+    if paid:
+        head = ("correct" if game_key in
+                {"letter", "emoji", "song", "capital", "proverb", "soalef"} else "won")
+    else:
+        head = "correct_noprize" if game_key in {
+            "letter", "emoji", "song", "capital", "proverb", "soalef"} else "won_noprize"
+    rows = [_game_prize_text(user_id, head, en=en)]
     if seconds is not None:
         rows.append(_game_prize_text(user_id, "seconds", en=en, seconds=max(0, int(seconds))))
     if amount:
@@ -5315,14 +5369,12 @@ def game_result_rows(user_id, en, seconds=None, amount=0, balance=0, refusal="",
                                      amount=_econ_money(amount, user_id, en),
                                      balance=_econ_money(balance, user_id, en)))
     else:
-        rows.append(_game_prize_text(user_id, "no_prize", en=en,
+        if refusal != "cap":
+            # When the daily limit is the reason, the first row already said so.
+            rows.append(_game_prize_text(user_id, "no_prize", en=en,
+                                         balance=_econ_money(balance, user_id, en)))
+        rows.append(_game_prize_text(user_id, "balance_only", en=en,
                                      balance=_econ_money(balance, user_id, en)))
-        if refusal == "window":
-            rows.append(_game_prize_text(user_id, "window", en=en,
-                                         wait=_econ_duration(GAME_PRIZE_WINDOW, user_id, en)))
-        elif refusal == "cap":
-            name = GAME_PRIZE_NAMES.get(game_key or "", ("اللعبة", "this game"))
-            rows.append(_game_prize_text(user_id, "cap", en=en, game=name[1 if en else 0]))
     return rows
 
 
@@ -8973,7 +9025,7 @@ B5_COPY = {
     "market_empty": ("ما فيه شي معروضة الحين. اعرض شي: سوق بيع «الحاجة» «السعر»",
                      "Nothing is listed. List something: سوق بيع <item> <price>"),
     "market_row": ("{index}. {item} ×{count} ↢ <b>{price}</b>\nالبايع: {seller}",
-                   "{index}. {item} ×{count} ↢ <b>{price}</b> ↢ by {seller}"),
+                   "{index}. {item} ×{count} ↢ <b>{price}</b>\nSeller: {seller}"),
     "market_usage": ("اكتب: سوق بيع «الحاجة» «السعر» · سوق اشتري «رقم» · سوق الغاء «رقم»",
                      "Send: سوق بيع <item> <price> · سوق اشتري <number> · سوق الغاء <number>"),
     "market_listed": ("✅ عرضت {item} ×{count} بـ<b>{price}</b> · رسوم العرض <b>{fee}</b> · رصيدك <b>{balance}</b>",
@@ -8990,8 +9042,8 @@ B5_COPY = {
                         "Not enough money. The price is {price} and your balance is {balance}."),
     "market_cancelled": ("✅ اتلغى عرض {item} ورجعتلك.", "✅ The {item} listing was cancelled and returned."),
     "weekly": ("جوائز الأسبوع", "Weekly prizes"),
-    "weekly_row": ('{place} ↢ {name} ↢ {amount}',
-                 '{place} ↢ {name} ↢ {amount}'),
+    "weekly_row": ('{place}: <b>{name}</b>\nالمكسب: <b>{amount}</b>',
+                 '{place}: <b>{name}</b>\nEarned: <b>{amount}</b>'),
     "weekly_none": ("إلى الحين محدش استخدم نظام الفلوس. اكتب ف تبدأ.",
                     "Nobody has used the money system yet. Send ف to start."),
     "weekly_paid_title": ('جوائز الأسبوع',
@@ -9496,14 +9548,13 @@ def _my_role_card(message, en):
     chat_id, user_id = int(message.chat.id), int(message.from_user.id)
     target = _rank_target(message)
     own = target == user_id
-    # A title that never repeats the typed word above it, so every card still
-    # opens with a heading and nothing shows twice.
-    title = ("Your rank" if en else "رتبتك") if own else ("Member rank" if en else "رتبة العضو")
-    rows = []
-    if not own:
-        rows.append(f"{'Member' if en else 'العضو'} ↢ {esc(ui_member_name(chat_id, target, 'عضو'))}")
-    rows.append(f"{'Rank' if en else 'الرتبة'} ↢ {esc(role_title(get_role(chat_id, target), en))}")
-    send_reply(message, ui_card(title, rows))
+    # One line, in the owner's own shape: «رتبته ↢ …», with no heading repeating
+    # the word that was typed.
+    if own:
+        line = ("Your rank" if en else "رتبتك") + f" \u21a2 {esc(role_title(get_role(chat_id, target), en))}"
+    else:
+        line = ("Their rank" if en else "رتبته") + f" \u21a2 {esc(role_title(get_role(chat_id, target), en))}"
+    send_reply(message, ui_card("", [line]))
 
 
 def _interaction_card(message, en):
@@ -10785,20 +10836,17 @@ def _account_card(message, en):
         b5_card(message, _b5_text(user_id, "account", en=en),
                 _b5_text(user_id, "account_missing", en=en))
         return
-    balance = _econ_balance(chat_id, user_id)
-    position, total = _wealth_rank(chat_id, user_id)
     rows = [
         _b5_text(user_id, "account_row_bank", en=en, bank=esc(row["bank"])),
         _b5_text(user_id, "account_row_card", en=en, card=esc(row["card_type"])),
         _b5_text(user_id, "account_row_number", en=en, number=esc(row["number"])),
     ]
-    rows.append(_b5_text(user_id, "account_row_rank", en=en,
-                         position=position, total=total))
+
     b5_card(message, _b5_text(user_id, "account", en=en), rows[0], rows[1:])
 
 
 # ── ك · type the word as it is, prize by speed ──
-KATABA_TTL = 180
+KATABA_TTL = 100
 KATABA_TRIES = 3
 KATABA_COOLDOWN = 30
 _KATABA_ROUNDS = {}
@@ -11618,6 +11666,8 @@ FEATURES = (
     ("events", "الفعاليات", "Events"),
     ("scheduled", "الرسائل المجدولة", "Scheduled messages"),
     ("group_ai", "الذكاء الاصطناعي في المجموعة", "Group AI"),
+    ("reveal", "الكشف", "Reveal"),
+    ("whisper", "الهمس", "Whisper"),
 )
 FEATURE_LABELS = {key: (ar, en) for key, ar, en in FEATURES}
 FEATURE_SETTING = {key: "feature_" + key for key, _ar, _en in FEATURES}
@@ -11643,6 +11693,7 @@ FEATURE_BY_ACTION = {
     "castle_top": "castles", "club": "clubs", "club_create": "clubs", "club_sign": "clubs",
     "club_train": "clubs", "club_match": "clubs", "club_league": "clubs",
     "save": "saving", "saved": "saving", "saved_delete": "saving",
+    "member_card": "reveal", "whisper": "whisper",
     "summary": "summary", "trigger_add": "word_replies", "trigger_list": "word_replies",
     "trigger_delete": "word_replies", "marriage": "marriage", "marry": "marriage",
     "divorce": "marriage", "event": "events", "event_join": "events",
@@ -11698,6 +11749,14 @@ def feature_enabled(chat_id, feature):
         return True
 
 
+def _feature_includes_admins(chat_id, feature):
+    """True when a closed feature also stops the group's administrators."""
+    try:
+        return bool(int(setting(chat_id, "feature_" + str(feature) + "_admins", 0)))
+    except Exception:
+        return False
+
+
 def feature_gate(message, feature):
     """True when the feature is closed for this member and the reply was sent."""
     if not feature:
@@ -11708,8 +11767,11 @@ def feature_gate(message, feature):
         return False
     if feature_enabled(chat_id, feature):
         return False
-    # The owner is never locked out of their own group.
+    # The owner is never locked out of their own group, and a closed feature
+    # stops ordinary members unless the owner decided it covers administrators.
     if _b4_owner(chat_id, user_id):
+        return False
+    if actor_is_admin(chat_id, user_id) and not _feature_includes_admins(chat_id, feature):
         return False
     en = user_language(user_id) == "en"
     label_ar, label_en = FEATURE_LABELS.get(feature, (feature, feature))
@@ -12591,7 +12653,7 @@ SCHEDULE_MAX_LEAD = 30 * 24 * 3600
 DICE_MAX_PLAYERS = 4
 DICE_LOBBY_TTL = 300
 DICE_MUTE_WINDOW = 300
-GAME_ROUND_TTL = 120
+GAME_ROUND_TTL = 100
 GAME_COOLDOWN = 60
 TAQAM_COOLDOWN = 300
 B2_ZONE = "Africa/Cairo"
@@ -17787,6 +17849,8 @@ def _b4_whisper_show(message, en):
 
 def _b4_whisper(message, rest, en):
     chat_id, user_id = int(message.chat.id), int(message.from_user.id)
+    if feature_gate(message, "whisper"):
+        return
     if not _b4_feature(chat_id, "b4_whisper", 1):
         send_reply(message, _b4_text(user_id, "whisper_closed", en=en))
         return
@@ -18229,9 +18293,15 @@ def _b12_deliver(row, title_key="whisper_title", body_key="whisper_body"):
     # The member gets the words and nothing around them: no card title, no
     # sender, no group line.
     card = esc(row["body"])
-    markup = _b12_reply_markup(_btn(_b12_text(target_id, "reply_button", en=en),
-                                    callback_data="whisper:flow:reply:" + str(row["token"]),
-                                    style=BTN_STYLE_PRIMARY))
+    # Two buttons under the words, the way the owner described it: open it, or
+    # answer it.
+    markup = _b12_reply_markup(
+        _btn(_b12_text(target_id, "open_button", en=en),
+             callback_data="whisper:flow:show:" + str(row["token"]),
+             style=BTN_STYLE_PRIMARY),
+        _btn(_b12_text(target_id, "reply_button", en=en),
+             callback_data="whisper:flow:reply:" + str(row["token"]),
+             style=BTN_STYLE_PRIMARY))
     if not _b12_dm(target_id, card, markup):
         return False
     was_open = str(row["state"]) == "open"
@@ -18713,6 +18783,10 @@ def _b12_callback_open(call, token):
     if not row:
         bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
         return
+    if user_id == int(row["sender_id"]):
+        # The sender pressing their own card: the words come back in a popup.
+        bot.answer_callback_query(call.id, str(row["body"] or "")[:190], show_alert=True)
+        return
     if user_id != int(row["target_id"]):
         bot.answer_callback_query(call.id, _b12_text(user_id, "not_yours"), show_alert=True)
         return
@@ -18722,6 +18796,11 @@ def _b12_callback_open(call, token):
         return
     if not _b4_feature(row["chat_id"], "b4_whisper", 1):
         bot.answer_callback_query(call.id, _b12_text(user_id, "reason_closed"), show_alert=True)
+        return
+    if str(row["state"]) == "delivered":
+        # It is already open in their private chat: say so instead of sending a
+        # second copy.
+        bot.answer_callback_query(call.id, _b12_text(user_id, "opened"))
         return
     if _b12_deliver(row):
         bot.answer_callback_query(call.id, _b12_text(user_id, "opened"))
@@ -18738,6 +18817,23 @@ def _b12_callback_open(call, token):
     except Exception:
         logger.debug("Could not swap the whisper card for a private-chat link", exc_info=True)
     bot.answer_callback_query(call.id, _b12_text(user_id, "need_private"), show_alert=True)
+
+
+def _b12_callback_show(call, token):
+    """«افتح الهمسة» under the words: the whisper itself, in a popup."""
+    user_id = int(call.from_user.id)
+    row = _b12_get(token)
+    if not row:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    if user_id not in (int(row["target_id"]), int(row["sender_id"])):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "not_yours"), show_alert=True)
+        return
+    if str(row["state"]) == "closed":
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    body = str(row["body"] or "")
+    bot.answer_callback_query(call.id, body[:190], show_alert=True)
 
 
 def _b12_callback_reply(call, token):
@@ -18796,6 +18892,8 @@ def whisper_flow_callback(call):
     try:
         if action == "open":
             _b12_callback_open(call, payload)
+        elif action == "show":
+            _b12_callback_show(call, payload)
         elif action == "reply":
             _b12_callback_reply(call, payload)
         elif action == "grp":
@@ -21179,8 +21277,12 @@ def _b3_member_card(message, rest, en):
         shown_username = "none" if en else "لا يوجد"
     joined = _b3_join_date(chat_id, target_id) or ("unknown" if en else "غير معروف")
     shown_state = _member_state_word(chat_id, target_id, en)
-    rows = [
-        ("Name" if en else "الاسم") + f" \u21a2 {name}",
+    rows = []
+    # When the member has no display name the name is the username, and the card
+    # printed the same thing twice.
+    if name and name != shown_username:
+        rows.append(("Name" if en else "الاسم") + f" \u21a2 {name}")
+    rows += [
         ("Username" if en else "المعرف") + f" \u21a2 {shown_username}",
         ("ID" if en else "الآيدي") + f" \u21a2 {int(target_id)}",
         ("State" if en else "الحالة") + f" \u21a2 {shown_state}",
@@ -24365,8 +24467,8 @@ def portal_home_markup(user_id):
                 callback_data="portal:groups", style=BTN_STYLE_PRIMARY))
     # The owner wants this one visibly unfinished: the label says so and the
     # button opens a status card, never a working section.
-    services_label = ("Ethical services : under development" if en
-                      else SERVICES_BOT_NAME_AR + " : قيد التطوير")
+    services_label = ("Ethical services ↢ Under development" if en
+                      else SERVICES_BOT_NAME_AR + " ↢ قيد التطوير")
     kb.add(_btn(services_label, callback_data="portal:services", style=BTN_STYLE_SUCCESS))
 
     ai_enabled = private_ai_is_enabled(user_id)
@@ -30235,11 +30337,14 @@ def ui_card(title, rows=None, footer=None, bold_title=True):
     per line. No bot name, no ❖ marks, no bullets, no parentheses, no divider,
     no timestamp, no zero line and no dash line.
     """
-    heading = card_title(title)
+    # A card of one line is that line: the heading only earns its place when
+    # there is something under it to read.
+    kept = [row for row in (rows or []) if row]
+    heading = card_title(title) if len(kept) > 1 else ""
     if heading and bold_title:
         heading = f"<b>{heading}</b>"
     lines = [heading] if heading else []
-    lines.extend(card_field(row) for row in (rows or []) if row)
+    lines.extend(card_field(row) for row in kept)
     if footer:
         hint = card_field(str(footer))
         lines.append(hint if "\n" not in hint else str(footer))
@@ -30348,6 +30453,67 @@ def sentinel_admin_text(chat_id, user_id):
                                           f"ذكاء المجموعة ↢ {ai_state}"])
 
 
+def sentinel_features_text(chat_id, user_id):
+    """Every switch the owner can flip, one line each."""
+    en = user_language(user_id) == "en"
+    rows = []
+    for key, label_ar, label_en in FEATURES:
+        open_now = feature_enabled(chat_id, key)
+        if en:
+            rows.append(f"{esc(label_en)} ↢ {'open' if open_now else 'closed'}")
+        else:
+            rows.append(f"{esc(label_ar)} ↢ {'مفتوح' if open_now else 'مقفول'}")
+    return ui_card("الميزات" if not en else "Features", rows)
+
+
+def sentinel_features_markup(chat_id, user_id):
+    en = user_language(user_id) == "en"
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    for key, label_ar, label_en in FEATURES:
+        open_now = feature_enabled(chat_id, key)
+        kb.add(_btn(esc(label_en if en else label_ar),
+                    callback_data="sentinel:feature:" + key,
+                    style=BTN_STYLE_SUCCESS if open_now else BTN_STYLE_DANGER))
+    kb.row(_btn("‹ Back" if en else "رجوع ‹", callback_data="sentinel:admin"),
+           _btn("⌂ Home" if en else "⌂ الرئيسية", callback_data="sentinel:home"))
+    return kb
+
+
+def sentinel_feature_text(chat_id, user_id, key):
+    """One switch on its own: its state, and whether it also covers admins."""
+    en = user_language(user_id) == "en"
+    label_ar, label_en = FEATURE_LABELS.get(key, (key, key))
+    open_now = feature_enabled(chat_id, key)
+    admins = _feature_includes_admins(chat_id, key)
+    if en:
+        rows = [f"State ↢ {'open' if open_now else 'closed'}",
+                f"Admins ↢ {'included' if admins else 'exempt'}",
+                "Owner ↢ always exempt"]
+        return ui_card(esc(label_en), rows)
+    rows = [f"الحالة ↢ {'مفتوح' if open_now else 'مقفول'}",
+            f"المشرفين ↢ {'مشمولين' if admins else 'مستثنين'}",
+            "المالك ↢ مستثنى دايماً"]
+    return ui_card(esc(label_ar), rows)
+
+
+def sentinel_feature_markup(chat_id, user_id, key):
+    en = user_language(user_id) == "en"
+    open_now = feature_enabled(chat_id, key)
+    admins = _feature_includes_admins(chat_id, key)
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    flip = (("🔒 Close" if open_now else "✅ Open") if en
+            else ("🔒 اقفل" if open_now else "✅ افتح"))
+    kb.add(_btn(flip, callback_data=f"sentinel:feature:{key}:flip",
+                style=BTN_STYLE_DANGER if open_now else BTN_STYLE_SUCCESS))
+    adm = (("Admins ↢ " + ("included" if admins else "exempt")) if en
+           else ("المشرفين ↢ " + ("مشمولين" if admins else "مستثنين")))
+    kb.add(_btn(adm, callback_data=f"sentinel:feature:{key}:admins",
+                style=BTN_STYLE_SUCCESS if admins else BTN_STYLE_PRIMARY))
+    kb.row(_btn("‹ Back" if en else "رجوع ‹", callback_data="sentinel:features"),
+           _btn("⌂ Home" if en else "⌂ الرئيسية", callback_data="sentinel:home"))
+    return kb
+
+
 def sentinel_admin_markup(user_id, chat_id=None):
     en = user_language(user_id) == "en"
     kb = types.InlineKeyboardMarkup(row_width=2)
@@ -30361,6 +30527,9 @@ def sentinel_admin_markup(user_id, chat_id=None):
                  else ("ذكاء المجموعة ↢ " + ("مفعّل" if ai_on else "متوقف")))
         kb.add(_btn(label, callback_data="sentinel:toggle:group_ai_enabled",
                     style=BTN_STYLE_SUCCESS if ai_on else BTN_STYLE_DANGER))
+    # The owner is the only one who opens and closes a feature.
+    if chat_id is not None and _b4_owner(int(chat_id), user_id):
+        kb.add(_btn("Features ⚙" if en else "الميزات ⚙", callback_data="sentinel:features"))
     # No «كل الأوامر» button: the commands are typed, and the help centre already
     # lists them for anyone who wants the list.
     kb.add(_btn("⌂ Main menu" if en else "⌂ القائمة الرئيسية", callback_data="sentinel:home"))
@@ -31391,8 +31560,10 @@ def _private_group_list_view(user_id, page=0):
 
 
 def _panel_setting_section(key):
+    # «عرض القوانين» is a switch inside «المجموعة»: tapping it turns the rules on
+    # or off and stays on the same page. It never jumps to the rules screen.
     if key == "rules_enabled":
-        return "rules"
+        return "community"
     if key == "group_ai_enabled":
         return "admin"
     return next((section for section, (_, items) in SENTINEL_SECTIONS.items()
@@ -31939,7 +32110,7 @@ def _sentinel_callback_impl(call):
         if not edit_panel_message(chat_id, msg.message_id, text_value, markup):
             bot.answer_callback_query(call.id, "تعذر تحديث الصفحة. أعد فتح القائمة.", show_alert=True)
         return
-    elif page == "toggle" and len(data) == 3:
+    elif page == "toggle" and len(data) >= 3:
         key = data[2]
         section = _panel_setting_section(key)
         if section is None:
@@ -31965,7 +32136,10 @@ def _sentinel_callback_impl(call):
             write_protection_setting(chat_id, key, new_value)
         bot.answer_callback_query(call.id, localized(actor_id, "تم تحديث الإعداد وحفظه.", "Setting updated and saved."))
 
-        page = section
+        # A switch returns the panel to the page above it: «المزيد» steps back to
+        # «الحماية», and a section steps back to the main menu.
+        origin = data[3] if len(data) > 3 else ""
+        page = "security" if origin == "more" else "home"
     else:
         bot.answer_callback_query(call.id)
     if page == "home":
@@ -31984,6 +32158,22 @@ def _sentinel_callback_impl(call):
         markup.add(_btn(toggle, callback_data="sentinel:toggle:rules_enabled"))
         markup.add(_btn("✏️ Edit rules" if en else "✏️ تعديل القوانين", callback_data="sentinel:rules_edit"))
         markup.add(ui_back_button(actor_id))
+    elif page == "features":
+        text_value = sentinel_features_text(chat_id, actor_id)
+        markup = sentinel_features_markup(chat_id, actor_id)
+    elif page == "feature" and len(data) >= 3 and data[2] in FEATURE_SETTING:
+        key = data[2]
+        action = data[3] if len(data) > 3 else ""
+        if action == "flip":
+            set_setting(chat_id, FEATURE_SETTING[key],
+                        0 if feature_enabled(chat_id, key) else 1)
+            log_action(chat_id, actor_id, None, "تغيير ميزة", key)
+        elif action == "admins":
+            set_setting(chat_id, "feature_" + key + "_admins",
+                        0 if _feature_includes_admins(chat_id, key) else 1)
+            log_action(chat_id, actor_id, None, "تغيير ميزة", key)
+        text_value = sentinel_feature_text(chat_id, actor_id, key)
+        markup = sentinel_feature_markup(chat_id, actor_id, key)
     elif page in SENTINEL_SECTIONS:
         if page == "security":
             text_value = security_section_text(chat_id, actor_id)
@@ -31996,10 +32186,11 @@ def _sentinel_callback_impl(call):
         en = user_language(actor_id) == "en"
         kb = types.InlineKeyboardMarkup(row_width=2)
         for row in security_toggle_rows(chat_id, actor_id,
-                                        lambda key: f"sentinel:toggle:{key}",
+                                        lambda key: f"sentinel:toggle:{key}:more",
                                         keys=SECURITY_MORE_KEYS):
             kb.row(*row)
-        kb.row(_btn("‹ Back" if en else "رجوع ‹", callback_data="sentinel:security"))
+        kb.row(_btn("‹ Back" if en else "رجوع ‹", callback_data="sentinel:security"),
+               _btn("⌂ Home" if en else "⌂ الرئيسية", callback_data="sentinel:home"))
         text_value, markup = security_more_text(chat_id, actor_id), kb
     elif page == "people":
         text_value = sentinel_people_text(chat_id, actor_id)
