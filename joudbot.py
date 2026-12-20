@@ -59,7 +59,8 @@ Sections appear in this order and each starts with a "══" banner:
   GROUP CONTROLS (forced subscription, owner prompts, per-member words, channels, command locks, ids, reports) ·
   BATCH 4 (locks over every media type, the photo/bio/inline/reveal/edit switches, the media cleaner,
   the bot-media lock, the backup owner, copying settings between groups, admin-departure notices,
-  the confessional chair, whisper, the personal keyboard, the personal shop, the team competition) ·
+  the confessional chair, whisper (the two-way whisper written in private, announced in the group
+  with one button, answered in private), the personal keyboard, the personal shop, the team competition) ·
   BATCH 3 (restriction reports, reasons for admin actions, reply and command reveal, admin activity,
   the stored perfect-member cards, custom and special replies, interaction ranks) ·
   NOTES, REPORTS AND ROLE MANAGEMENT · ADMIN PANEL, SETTINGS AND LOGS · NATURAL-LANGUAGE ADMIN ACTIONS ·
@@ -792,6 +793,7 @@ def init_db():
             "goodbye_text": "TEXT NOT NULL DEFAULT 'غادر {name} المجموعة.'",
             "group_ai_enabled": "INTEGER NOT NULL DEFAULT 0",
             "games_enabled": "INTEGER NOT NULL DEFAULT 1",
+            "games_lock_remembered": "TEXT NOT NULL DEFAULT ''",
             "forced_sub_channel": "TEXT NOT NULL DEFAULT ''",
             "channel_lock_mode": "TEXT NOT NULL DEFAULT ''",
             "member_id_enabled": "INTEGER NOT NULL DEFAULT 1",
@@ -845,6 +847,7 @@ def init_db():
             "challenge_hour": "INTEGER NOT NULL DEFAULT 20",
             "feature_marriage": "INTEGER NOT NULL DEFAULT 1",
             "feature_events": "INTEGER NOT NULL DEFAULT 1",
+            "feature_scheduled": "INTEGER NOT NULL DEFAULT 1",
             "lock_addcmd": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, declaration in migrations.items():
@@ -1545,6 +1548,37 @@ def init_db():
             )
         """)
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS b12_whispers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                token TEXT NOT NULL UNIQUE,
+                chat_id INTEGER NOT NULL,
+                chat_title TEXT NOT NULL DEFAULT '',
+                sender_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'open',
+                exchanges INTEGER NOT NULL DEFAULT 0,
+                card_message_id INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_b12_one_open ON b12_whispers(chat_id,sender_id) "
+                     "WHERE state IN ('open','delivered')")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_b12_target ON b12_whispers(target_id,state)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS b12_whisper_steps (
+                user_id INTEGER PRIMARY KEY,
+                step TEXT NOT NULL,
+                chat_id INTEGER NOT NULL DEFAULT 0,
+                target_id INTEGER NOT NULL DEFAULT 0,
+                target_label TEXT NOT NULL DEFAULT '',
+                body TEXT NOT NULL DEFAULT '',
+                whisper_id INTEGER NOT NULL DEFAULT 0,
+                at REAL NOT NULL
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS b4_keyboards (
                 chat_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
@@ -1708,7 +1742,7 @@ _GROUP_SETTING_KEYS = frozenset({
     "lock_voice", "lock_video_notes", "lock_animations", "lock_contacts", "lock_locations",
     "lock_polls", "lock_mass_add", "verify_new_members",
     "max_message_length", "welcome_text", "goodbye_text", "group_ai_enabled",
-    "games_enabled", "forced_sub_channel", "channel_lock_mode",
+    "games_enabled", "games_lock_remembered", "forced_sub_channel", "channel_lock_mode",
     "member_id_enabled", "report_threshold",
     "marriage_enabled", "event_enabled", "taqam_enabled",
     "admin_reasons", "reply_avatars", "interaction_games", "interaction_mention",
@@ -1739,6 +1773,7 @@ _GROUP_SETTING_KEYS = frozenset({
     "challenge_enabled", "challenge_hour",
     "feature_marriage",
     "feature_events",
+    "feature_scheduled",
 })
 
 
@@ -2100,7 +2135,7 @@ LEGACY_EN = {
 "لم أحذف أي رسالة؛ النطاق فيه رسالة لصانع جود.": "Nothing was deleted: the range contains a message from the project owner.",
 "❌ يجب منح جود صلاحية حذف الرسائل قبل تفعيل وسيلة الحماية هذه.": "❌ Grant Joud permission to delete messages before enabling this protection.",
 "الاستخدام: /filterword add|remove|list [كلمة]": "Usage: /filterword add|remove|list [word]",
-"استخدم: /lockmedia الملصقات قفل — أو /lockmedia الملصقات فتح. ويمكنك أيضًا طلب ذلك بعبارة: اقفل الملصقات / افتح الملصقات.": "Use: /lockmedia stickers lock — or /lockmedia stickers unlock. You can also ask in words: اقفل الملصقات / افتح الملصقات.",
+"استخدم: /lockmedia الملصقات قفل ↢ أو /lockmedia الملصقات فتح. ويمكنك أيضًا طلب ذلك بعبارة: اقفل الملصقات / افتح الملصقات.": "Use: /lockmedia stickers lock ↢ or /lockmedia stickers unlock. You can also ask in words: اقفل الملصقات / افتح الملصقات.",
 "لعرض ملفك، استخدم الأمر داخل المجموعة. ولعرض ملف عضو آخر، أرسل الأمر ردًا على إحدى رسائله.": "Use this command inside the group to see your card. To see another member's card, reply to one of their messages with it.",
 "لا يوجد نشاط مسجل لهذا العضو في نظام المجتمع حتى الآن.": "This member has no recorded activity in the community system yet.",
 "الترتيب متاح داخل المجموعة فقط.": "The ranking is available inside the group only.",
@@ -2108,7 +2143,7 @@ LEGACY_EN = {
 "استخدم: /poll السؤال | الاختيار الأول | الاختيار الثاني (من اختيارين إلى 10).": "Use: /poll question | first choice | second choice (two to ten choices).",
 "السؤال أو أحد الاختيارات أطول من الحد المسموح.": "The question or one of the choices is longer than the allowed limit.",
 "تم إغلاق التحدي الحالي.": "The current challenge was closed.",
-"استخدم: /challenge السؤال | الإجابة الصحيحة\nولإغلاقه: /challenge close": "Use: /challenge question | the correct answer — to close it: /challenge close",
+"استخدم: /challenge السؤال | الإجابة الصحيحة\nولإغلاقه: /challenge close": "Use: /challenge question | the correct answer ↢ to close it: /challenge close",
 "السؤال أو الإجابة أطول من الحد المسموح.": "The question or the answer is longer than the allowed limit.",
 "اكتب إجابتك بعد الأمر /answer.": "Write your answer after the /answer command.",
 "لا يوجد تحدٍّ مفتوح حاليًا.": "There is no open challenge right now.",
@@ -3174,6 +3209,7 @@ def start(message):
             return
 
 
+        _b12_start_delivery(message, start_arg)
         clear_extra_service_state(message.from_user.id)
         if start_arg == "groups":
             text_value, markup = _private_group_list_view(message.from_user.id, 0)
@@ -3441,7 +3477,7 @@ def _send_arakel_social_answer(message, text):
     en = user_language(message.from_user.id) == "en" or (has_latin and not has_arabic)
     if asks_bot_status:
         if en:
-            answer = "I'm Joud, an AI-powered Telegram bot—not a human."
+            answer = "I'm Joud, an AI-powered Telegram bot, not a human."
         else:
             dialect = user_dialect(message.from_user.id)
             if dialect == "auto":
@@ -3542,12 +3578,12 @@ def help_page_text(user_id, page):
         "<b>1. Add and activate the bot</b>\nOpen the bot's private chat, tap Add to group, choose your group, then promote Joud to administrator and grant the permissions needed for the features you plan to use.\n\n"
         "<b>2. Open the menu</b>\nSend <code>/panel</code> inside the group. The panel is available to group administrators. Choose a section, then use its buttons to change settings.\n\n"
         "<b>3. Manage group settings</b>\nOpen the relevant section, tap a setting to switch it on or off, and check the status shown on the button. Changes are saved automatically.\n\n"
-        "<b>4. Use direct commands</b>\nFor member actions, reply to the member's message and send a command such as <code>/warn</code>, <code>/mute</code>, <code>/unmute</code>, <code>/ban</code>, or <code>/kick</code>. Use <code>/rules</code> to view the group rules.\n\n<b>5. Protection without the panel</b>\nEvery protection also works as a typed command in the group: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار — and كتم، حظر، طرد with their opposites. One command changes one thing and answers with one message.",
+        "<b>4. Use direct commands</b>\nFor member actions, reply to the member's message and send a command such as <code>/warn</code>, <code>/mute</code>, <code>/unmute</code>, <code>/ban</code>, or <code>/kick</code>. Use <code>/rules</code> to view the group rules.\n\n<b>5. Protection without the panel</b>\nEvery protection also works as a typed command in the group: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار ↢ and كتم، حظر، طرد with their opposites. One command changes one thing and answers with one message.",
         "<b>كيفية استخدام جود</b>\n\n"
         "<b>1. إضافة البوت وتفعيله</b>\nافتح المحادثة الخاصة مع البوت، واضغط «إضافة جود إلى مجموعة»، ثم اختر مجموعتك. بعد ذلك رقِّ جود إلى مشرف وامنحه الصلاحيات اللازمة للوظائف التي تريد استخدامها.\n\n"
         "<b>2. فتح لوحة التحكم</b>\nاكتب <code>/panel</code> داخل المجموعة لفتح القائمة الرئيسية المخصص للمشرفين. اختر القسم المطلوب، ثم استخدم الأزرار لتغيير الإعدادات.\n\n"
         "<b>3. إدارة إعدادات المجموعة</b>\nافتح القسم المناسب، ثم اضغط على الإعداد لتفعيله أو إيقافه. تظهر حالة الإعداد على الزر، وتُحفظ التغييرات تلقائيًا.\n\n"
-        "<b>4. استخدام الأوامر المباشرة</b>\nلإدارة عضو، أرسل الأمر ردًا على رسالته، مثل <code>/warn</code> للإنذار أو <code>/mute</code> للكتم أو <code>/unmute</code> لإلغاء الكتم أو <code>/ban</code> للحظر أو <code>/kick</code> للطرد. لعرض القوانين، استخدم <code>/rules</code>.\n\n<b>5. الحماية من غير اللوحة</b>\nكل حماية ليها أمر مكتوب داخل المجموعة: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار — وكتم وحظر وطرد وأضدادهم. الأمر الواحد يغيّر شي واحدة ويرد برسالة واحدة."),
+        "<b>4. استخدام الأوامر المباشرة</b>\nلإدارة عضو، أرسل الأمر ردًا على رسالته، مثل <code>/warn</code> للإنذار أو <code>/mute</code> للكتم أو <code>/unmute</code> لإلغاء الكتم أو <code>/ban</code> للحظر أو <code>/kick</code> للطرد. لعرض القوانين، استخدم <code>/rules</code>.\n\n<b>5. الحماية من غير اللوحة</b>\nكل حماية لها أمر مكتوب داخل المجموعة: قفل الصور / فتح الصور، قفل الفيديو، قفل الملفات، قفل الملصقات، قفل الصوتيات، قفل الفيديو الدائري، قفل الصور المتحركة، قفل جهات الاتصال، قفل الموقع، قفل الاستطلاعات، فلتر الكلمات، حماية الروابط، منع التكرار ↢ وكتم وحظر وطرد وأضدادهم. الأمر الواحد يغيّر شيء واحد ويرد برسالة واحدة."),
       "management": (
         "<b>Group management and protection</b>\n\n"
         "<b>Protection settings</b>\nUse the Protection section in the menu to enable or disable the available link, word, repetition, and media restrictions. The bot needs permission to delete messages for deletion-based protection.\n\n"
@@ -3807,12 +3843,12 @@ def warns(message):
     limit = warning_limit(message.chat.id)
     en = user_language(message.from_user.id) == "en"
     name = esc(ui_member_name(message.chat.id, target))
-    limit_note = (f"At the limit ({limit}): muted for {WARNING_MUTE_HOURS} hours."
+    limit_note = (f"At the limit ({limit}) ↢ muted for {WARNING_MUTE_HOURS} hours"
                   if en else
-                  f"عند الحد ({limit}): يتكتم العضو {WARNING_MUTE_HOURS} ساعة.")
+                  f"عند الحد ({limit}) ↢ يتكتم العضو {WARNING_MUTE_HOURS} ساعة")
     text_value = ui_card("Warnings" if en else "⚠️ الإنذارات",
-                         [f"Member: <b>{name}</b>" if en else f"العضو: <b>{name}</b>",
-                          f"Count: <b>{count}/{limit}</b>" if en else f"العدد: <b>{count}/{limit}</b>",
+                         [f"Member ↢ <b>{name}</b>" if en else f"العضو ↢ <b>{name}</b>",
+                          f"Count ↢ <b>{count}/{limit}</b>" if en else f"الإنذارات ↢ <b>{count}/{limit}</b>",
                           limit_note])
     markup = None
     if moderator:
@@ -4068,7 +4104,11 @@ def lock_media_command(message):
     state_arg = parts[2].lower() if len(parts) > 2 else ""
     state_arg = {"قفل":"on", "اقفل":"on", "مقفول":"on", "فتح":"off", "افتح":"off", "مفتوح":"off"}.get(state_arg, state_arg)
     if len(parts) != 3 or media_arg not in MEDIA_LOCKS or state_arg not in ("on", "off"):
-        send_reply(message, "استخدم: /lockmedia الملصقات قفل — أو /lockmedia الملصقات فتح. ويمكنك أيضًا طلب ذلك بعبارة: اقفل الملصقات / افتح الملصقات.")
+        send_reply(message, ui_card("🔒 قفل الوسائط", [
+            "القفل ↢ /lockmedia الملصقات قفل",
+            "الفتح ↢ /lockmedia الملصقات فتح",
+            "بعبارة ↢ اقفل الملصقات · افتح الملصقات",
+        ]))
         return
     _, label = MEDIA_LOCKS[media_arg]
     apply_media_lock(message, media_arg, state_arg == "on", label)
@@ -4303,11 +4343,14 @@ def community_challenge_command(message):
     if payload.casefold() in {"close", "اغلاق", "اقفل", "انهاء"}:
         with db() as conn:
             conn.execute("UPDATE community_challenges SET active=0 WHERE chat_id=? AND active=1", (message.chat.id,))
-        send_reply(message, "تم إغلاق التحدي الحالي.")
+        send_reply(message, "انقفلت المسابقة الحالية.")
         return
     parts = [part.strip() for part in payload.split("|", 1)]
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        send_reply(message, "استخدم: /challenge السؤال | الإجابة الصحيحة\nولإغلاقه: /challenge close")
+        send_reply(message, ui_card("🧠 المسابقة", [
+            "الفتح ↢ /challenge السؤال | الإجابة الصحيحة",
+            "الإغلاق ↢ /challenge close",
+        ]))
         return
     question, answer = parts
     if len(question) > 500 or len(answer) > 120:
@@ -4321,7 +4364,11 @@ def community_challenge_command(message):
             "INSERT INTO community_challenges(chat_id,question,answer_hash,created_by,active,created_at) VALUES(?,?,?,?,1,?)",
             (message.chat.id, question, answer_hash, message.from_user.id, now),
         )
-    send_reply(message, f"<b>🧠 تحدٍّ جديد</b>\n{esc(question)}\n\nأرسل إجابتك باستخدام /answer متبوعًا بالإجابة. تُمنح خمس نقاط لكل عضو يرسل إجابة صحيحة للمرة الأولى.")
+    send_reply(message, ui_card("🧠 مسابقة جديدة", [
+        f"السؤال ↢ {esc(question)}",
+        "الإجابة ↢ /answer وبعدها إجابتك",
+        "النقاط ↢ 5 لكل عضو من أول إجابة صحيحة",
+    ]))
 
 
 @bot.message_handler(commands=["answer"])
@@ -4330,7 +4377,7 @@ def community_answer_command(message):
         return
     answer = (message.text or "").partition(" ")[2].strip()
     if not answer:
-        send_reply(message, "اكتب إجابتك بعد الأمر /answer.")
+        send_reply(message, ui_card("🧠 المسابقة", ["الإجابة ↢ اكتبها بعد /answer"]))
         return
     with db() as conn:
         challenge = conn.execute(
@@ -4338,18 +4385,18 @@ def community_answer_command(message):
             (message.chat.id,),
         ).fetchone()
     if not challenge:
-        send_reply(message, "لا يوجد تحدٍّ مفتوح حاليًا.")
+        send_reply(message, "ما فيه مسابقة مفتوحة الحين.")
         return
     candidate_hash = hashlib.sha256(_normalize_ai_text(answer).encode("utf-8")).hexdigest()
     if not secrets.compare_digest(candidate_hash, challenge["answer_hash"]):
-        send_reply(message, "الإجابة غير صحيحة؛ حاول مرة أخرى.")
+        send_reply(message, "الإجابة ما هي صحيحة، جرّب مرة ثانية.")
         return
     awarded = award_community_points(message.chat.id, message.from_user.id, 5,
                                      "challenge:" + str(challenge["challenge_id"]))
     if awarded:
-        send_reply(message, "✅ إجابة صحيحة! كسبت 5 نقاط.")
+        send_reply(message, ui_card("✅ إجابة صحيحة", ["النقاط ↢ <b>5</b>"]))
     else:
-        send_reply(message, "إجابتك صحيحة، لكن نقاط هذا التحدي سُجّلت لك من قبل.")
+        send_reply(message, "إجابتك صحيحة ↢ نقاط المسابقة انسجلت لك قبل كذا.")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -4442,8 +4489,8 @@ ECONOMY_COPY = {
               "Something went wrong and your money did not change. Try again."),
     "help_hint": ("ما فاهمة الأمر هذا. اكتب الاقتصاد تشوف كل أوامر الفلوس.",
                   'I did not catch that command. Send "الاقتصاد" to see every money command.'),
-    "invest_usage": ("اكتب: استثمار «المبلغ» — الحد الأدنى {minimum}. و«اس» لحالها تستثمر رصيدك كله.",
-                     "Type: استثمار <amount> — the minimum is {minimum}. Bare «اس» invests your whole balance."),
+    "invest_usage": ("اكتب: استثمار «المبلغ» ↢ الحد الأدنى {minimum}. و«اس» لحالها تستثمر رصيدك كله.",
+                     "Type: استثمار <amount> ↢ the minimum is {minimum}. Bare «اس» invests your whole balance."),
     "invest_min": ("الحد الأدنى للاستثمار {minimum}.", "The minimum investment is {minimum}."),
     "invest_no_money": ("ما عندك كفاية تستثمر هذا المبلغ. رصيدك {balance}.",
                         "You do not have enough for that investment. Your balance is {balance}."),
@@ -4453,8 +4500,8 @@ ECONOMY_COPY = {
                  'Investment worked\nStaked ↢ {stake}\nResult ↢ +{profit}\nYour money ↢ {balance} 💸'),
     "invest_lose": ('استثمار فاشل\nاستثمرت ↢ {stake}\nالنتيجة ↢ -{loss}\nفلوسك ↢ {balance} 💸',
                  'Investment failed\nStaked ↢ {stake}\nResult ↢ -{loss}\nYour money ↢ {balance} 💸'),
-    "luck_usage": ("اكتب: حظ «المبلغ» — الحد الأدنى {minimum}. و«حظ» لحالها تلعب برصيدك كله.",
-                   "Type: حظ <amount> — the minimum is {minimum}. Bare «حظ» plays your whole balance."),
+    "luck_usage": ("اكتب: حظ «المبلغ» ↢ الحد الأدنى {minimum}. و«حظ» لحالها تلعب برصيدك كله.",
+                   "Type: حظ <amount> ↢ the minimum is {minimum}. Bare «حظ» plays your whole balance."),
     "luck_min": ("الحد الأدنى للحظ {minimum}.", "The minimum luck stake is {minimum}."),
     "luck_no_money": ("ما عندك كفاية لهذا الحظ. رصيدك {balance}.",
                       "You do not have enough for that stake. Your balance is {balance}."),
@@ -4466,8 +4513,8 @@ ECONOMY_COPY = {
                  'Your luck\nResult ↢ lost\nStaked ↢ {stake}\nYour money ↢ {balance} 💸\nNext in ↢ {wait}'),
     "salary_card": ('راتبك\nالوظيفة ↢ {job}\nالمبلغ ↢ {amount}\nرصيدك ↢ {balance}\nباقي ↢ {wait}',
                  'Your salary\nJob ↢ {job}\nAmount ↢ {amount}\nBalance ↢ {balance}\nNext in ↢ {wait}'),
-    "salary_cooldown": ("راتبك ما هو جاهز بعد. الوظيفة: {job} — باقي {wait}.",
-                        "Your salary is not ready yet. Job: {job} — {wait} left."),
+    "salary_cooldown": ("راتبك ما هو جاهز بعد. الوظيفة: {job} ↢ باقي {wait}.",
+                        "Your salary is not ready yet. Job: {job} ↢ {wait} left."),
     "jobs_title": ("🛠️ الوظائف", "💼 Jobs"),
     "job_row": ("{job} ↢ {pay} كل {wait}", "{job} ↢ {pay} every {wait}"),
     "jobs_footer": ("اكتب: اشتغل «الوظيفة» تختار وظيفتك، وبعدها راتب تستلم.",
@@ -4486,8 +4533,8 @@ ECONOMY_COPY = {
                  'Value ↢ {value}'),
     "shop_title": ("🛒 المتجر", "🛒 Shop"),
     "shop_row": ("{emoji} {item} ↢ {amount}", "{emoji} {item} ↢ {amount}"),
-    "sell_usage": ("اكتب: بيع «اسم الحاجة» — مثال: بيع سيارة. و«بيع ممت» تبيع كل شي عندك مرة واحدة.",
-                   'Send: بيع <item> — for example: بيع سيارة. «بيع ممت» sells everything you own at once.'),
+    "sell_usage": ("اكتب: بيع «اسم الحاجة» ↢ مثال: بيع سيارة. و«بيع ممت» تبيع كل شي عندك مرة واحدة.",
+                   'Send: بيع <item> ↢ for example: بيع سيارة. «بيع ممت» sells everything you own at once.'),
     "sell_all_card": ('تم البيع',
                  'Sold'),
     "sell_all_none": ("ما فيه ممتلكات تتباع.", "You own nothing to sell."),
@@ -4513,32 +4560,32 @@ ECONOMY_COPY = {
                      "Not enough money. The price is {cost} and your balance is {balance}."),
     "buy_ok": ('تم الشراء\nالحاجة ↢ {item}\nالسعر ↢ {cost}\nرصيدك ↢ {balance}',
                  'Bought\nItem ↢ {item}\nPrice ↢ {cost}\nBalance ↢ {balance}'),
-    "club_none": ("<b>🏟️ ما فيه نادي باسمك</b>\nاكتب ↢ انشئ نادي «اسم النادي» — الرسوم {fee}.",
-                  '🏟️ <b>You have no club</b>\nType "انشئ نادي <name>" — the fee is {fee}.'),
+    "club_none": ("<b>🏟️ ما فيه نادي باسمك</b>\nاكتب ↢ انشئ نادي «اسم النادي» ↢ الرسوم {fee}.",
+                  '🏟️ <b>You have no club</b>\nType "انشئ نادي <name>" ↢ the fee is {fee}.'),
     "club_title": ("🏟️ {name}", "🏟️ {name}"),
     "club_row_player": ("◈ {name} ↤ ( مهارة {skill} )", "◈ {name} ↤ ( skill {skill} )"),
     "club_points": ("النقاط: <b>{points}</b>", "Points: <b>{points}</b>"),
     "club_players": ("اللاعبين: <b>{count}/{maximum}</b>", "Players: <b>{count}/{maximum}</b>"),
     "club_footer": ("النقاط = مجموع مهارات لاعبينك · ضم لاعب «اسم» · تدريب «اسم»",
                     'Points = the sum of your players\' skills · "ضم لاعب <name>" · "تدريب <name>"'),
-    "club_create_usage": ("اكتب: انشئ نادي «اسم النادي» — الرسوم {fee}.",
-                          'Type "انشئ نادي <name>" — the fee is {fee}.'),
+    "club_create_usage": ("اكتب: انشئ نادي «اسم النادي» ↢ الرسوم {fee}.",
+                          'Type "انشئ نادي <name>" ↢ the fee is {fee}.'),
     "club_created": ("✅ عملت نادي <b>{name}</b> بـ {fee}.\nرصيدك الآن: <b>{balance}</b>.\nضم لاعبين بـ: ضم لاعب «اسم».",
                      "✅ You created <b>{name}</b> for {fee}.\nYour balance now: <b>{balance}</b>.\nSign players with \"ضم لاعب <name>\"."),
     "club_exists": ("عندك نادي بالفعل: <b>{name}</b>. اكتب نادي تشوفه.",
                     "You already have a club: <b>{name}</b>. Send \"نادي\" to see it."),
     "club_no_money": ("ما عندك كفاية. المطلوب {cost} ورصيدك {balance}.",
                       "Not enough money. You need {cost} and your balance is {balance}."),
-    "club_sign_usage": ("اكتب: ضم لاعب «اسم اللاعب» — الرسوم {fee}.",
-                        'Type "ضم لاعب <name>" — the fee is {fee}.'),
+    "club_sign_usage": ("اكتب: ضم لاعب «اسم اللاعب» ↢ الرسوم {fee}.",
+                        'Type "ضم لاعب <name>" ↢ the fee is {fee}.'),
     "club_sign_full": ("ناديك مليان. الحد الأقصى {maximum} لاعبين.",
                        "Your club is full. The maximum is {maximum} players."),
     "club_player_exists": ("اللاعب <b>{name}</b> في ناديك بالفعل.",
                            "<b>{name}</b> is already in your club."),
-    "club_player_added": ("✅ ضمت <b>{name}</b> لنادي <b>{club}</b> بـ {fee}.\nرصيدك الآن: <b>{balance}</b>.\nمهارته الحين 1 — طوّرها بـ: تدريب {name}.",
-                          "✅ <b>{name}</b> joined <b>{club}</b> for {fee}.\nYour balance now: <b>{balance}</b>.\nSkill 1 — raise it with \"تدريب {name}\"."),
-    "club_train_usage": ("اكتب: تدريب «اسم اللاعب» — التكلفة {fee}.",
-                         'Type "تدريب <name>" — the cost is {fee}.'),
+    "club_player_added": ("✅ ضمت <b>{name}</b> لنادي <b>{club}</b> بـ {fee}.\nرصيدك الآن: <b>{balance}</b>.\nمهارته الحين 1 ↢ طوّرها بـ: تدريب {name}.",
+                          "✅ <b>{name}</b> joined <b>{club}</b> for {fee}.\nYour balance now: <b>{balance}</b>.\nSkill 1 ↢ raise it with \"تدريب {name}\"."),
+    "club_train_usage": ("اكتب: تدريب «اسم اللاعب» ↢ التكلفة {fee}.",
+                         'Type "تدريب <name>" ↢ the cost is {fee}.'),
     "club_player_unknown": ("ما فيه لاعب بالاسم هذا في ناديك: <b>{name}</b>.",
                             "There is no player with that name in your club: <b>{name}</b>."),
     "club_train_max": ("<b>{name}</b> وصل لأعلى مهارة ({maximum}).",
@@ -4582,8 +4629,8 @@ ECONOMY_COPY.update({
                        "اكتب المبلغ اللي تحبه لحد {ceiling}.",
                        "The most I can stake in one go is {ceiling}, and your balance is {balance}.\n"
                        "Send an amount up to {ceiling}."),
-    "gamble_usage": ("اكتب: مضاربة «المبلغ» — الحد الأدنى {minimum}.",
-                     'Type "مضاربة <amount>" — the minimum is {minimum}.'),
+    "gamble_usage": ("اكتب: مضاربة «المبلغ» ↢ الحد الأدنى {minimum}.",
+                     'Type "مضاربة <amount>" ↢ the minimum is {minimum}.'),
     "gamble_min": ("الحد الأدنى للمضاربة {minimum}.", "The minimum stake is {minimum}."),
     "gamble_no_money": ("ما عندك كفاية للمضاربة هذي. رصيدك {balance}.",
                         "You do not have enough for that stake. Your balance is {balance}."),
@@ -4948,6 +4995,10 @@ GAME_PRIZE_NAMES = {
     "rps": ("حجرة ورقة مقص", "rock paper scissors"),
     "xo": ("اكس اوه", "tic-tac-toe"),
     "soalef": ("سوالفكم", "the word chain"),
+    "tikka": ("تفكيك", "the unscramble game"),
+    "kataba": ("ك", "the typing game"),
+    "quiz": ("اسئلة كت", "the quiz"),
+    "challenge": ("تحدي اليوم", "the daily challenge"),
 }
 
 
@@ -4977,36 +5028,42 @@ def _game_prize_amount(seconds=None):
     return max(1, amount)
 
 
-def award_game_prize(chat_id, user_id, game_key, seconds=None, en=None):
+def award_game_prize(chat_id, user_id, game_key, seconds=None, en=None,
+                     amount=None, daily_cap=None, window=None):
     """Pay one game prize. Returns (amount, balance, refusal) — amount 0 means nothing was paid.
 
-    ``refusal`` is "" on a payment, "window" while the short window is open and
-    "cap" when today's limit for that game is reached. A loss never reaches here,
-    so a losing player is never charged and never paid.
+    Every game in the bot pays through this one function, so the window and the
+    daily cap hold everywhere. ``refusal`` is "" on a payment, "window" while the
+    short window is open and "cap" when today's limit for that game is reached. A
+    loss never reaches here, so a losing player is never charged and never paid.
+    ``amount``, ``daily_cap`` and ``window`` let a fixed-prize game such as the
+    daily challenge keep its own numbers on the same path.
     """
     chat_id, user_id = int(chat_id), int(user_id)
     _econ_wallet(chat_id, user_id)
     now = time.time()
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    amount = _game_prize_amount(seconds)
+    cap = GAME_PRIZE_DAILY_CAP if daily_cap is None else int(daily_cap)
+    wait = GAME_PRIZE_WINDOW if window is None else int(window)
+    amount = _game_prize_amount(seconds) if amount is None else int(amount)
     with db() as conn:
         row = conn.execute(
             "SELECT wins,total,last_at FROM game_prizes "
             "WHERE chat_id=? AND user_id=? AND game_key=? AND day=?",
-            (chat_id, user_id, str(game_key), day),
+            (ACCOUNT_CHAT, user_id, str(game_key), day),
         ).fetchone()
         total = int(row["total"]) if row else 0
         last = float(row["last_at"]) if row else 0.0
-        if now - last < GAME_PRIZE_WINDOW:
+        if wait > 0 and now - last < wait:
             return 0, _econ_balance(chat_id, user_id), "window"
-        if total >= GAME_PRIZE_DAILY_CAP:
+        if total >= cap:
             return 0, _econ_balance(chat_id, user_id), "cap"
-        amount = min(amount, GAME_PRIZE_DAILY_CAP - total)
+        amount = min(amount, cap - total)
         conn.execute(
             "INSERT INTO game_prizes(chat_id,user_id,game_key,day,wins,total,last_at) "
             "VALUES(?,?,?,?,1,?,?) ON CONFLICT(chat_id,user_id,game_key,day) DO UPDATE SET "
             "wins=wins+1, total=total+excluded.total, last_at=excluded.last_at",
-            (chat_id, user_id, str(game_key), day, amount, now),
+            (ACCOUNT_CHAT, user_id, str(game_key), day, amount, now),
         )
     balance = _econ_credit(chat_id, user_id, amount)
     return amount, balance, ""
@@ -5594,7 +5651,7 @@ def _economy_buy_command(message, rest):
     if item is None:
         send_reply(message, _econ_text(user_id, "buy_usage", en=en))
         return
-    count = min(max(1, count), 100)
+    count = min(max(1, count), 10)
     cost = item[3] * count
     balance = _econ_balance(chat_id, user_id)
     if cost > balance:
@@ -5623,26 +5680,11 @@ def _economy_buy_command(message, rest):
 
 
 def _economy_club_command(message, rest):
-    chat_id, user_id = message.chat.id, message.from_user.id
-    en = user_language(user_id) == "en"
-    club = _econ_club(chat_id, user_id)
-    if not club:
-        send_reply(message, _econ_text(user_id, "club_none", en=en,
-                                       fee=_econ_money(ECONOMY_CLUB_FEE, user_id, en)))
+    # One club, one card: «نادي» and «ند» both land on the same card, so the
+    # points and the players are read and labelled in exactly one place.
+    if feature_gate(message, "clubs"):
         return
-    players = club["players"]
-    points = sum(player["skill"] for player in players)
-    rows = [
-        _econ_text(user_id, "club_points", en=en, points=points),
-        _econ_text(user_id, "club_players", en=en, count=len(players), maximum=ECONOMY_CLUB_MAX_PLAYERS),
-    ]
-    if players:
-        rows.append("")
-        for player in players:
-            rows.append(_econ_text(user_id, "club_row_player", en=en,
-                                   name=esc(player["name"]), skill=player["skill"]))
-    send_reply(message, ui_card(_econ_text(user_id, "club_title", en=en, name=esc(club["name"])),
-                                rows, footer=_econ_text(user_id, "club_footer", en=en)))
+    _club_card(message, user_language(message.from_user.id) == "en")
 
 
 def _economy_club_create_command(message, rest):
@@ -5898,13 +5940,53 @@ def _economy_rich_command(message, rest):
         _card_title_for(message, _econ_text(user_id, "rich_title", en=en)), lines))
 
 
+GAMES_LOCK_FEATURES = ("games", "tip", "theft", "duel", "castles", "clubs", "quizzes",
+                       "invest", "luck")
+
+
+def _games_lock_remembered(chat_id):
+    """The feature switches the games lock turned off itself."""
+    try:
+        raw = str(setting(chat_id, "games_lock_remembered", "") or "")
+        return [name for name in json.loads(raw)] if raw else []
+    except (TypeError, ValueError):
+        logger.debug("Could not read the games-lock memory", exc_info=True)
+        return []
+
+
+def _set_games_lock_remembered(chat_id, names):
+    try:
+        set_setting(chat_id, "games_lock_remembered", json.dumps(list(names)))
+    except Exception:
+        logger.debug("Could not store the games-lock memory", exc_info=True)
+
+
 def _economy_games_command(message, enabled):
-    """One admin command switches the games off or on. A plain member gets nothing."""
+    """One admin command switches the games off or on. A plain member is refused."""
     chat_id, user_id = message.chat.id, message.from_user.id
     if not actor_is_admin(chat_id, user_id):
+        send_reply(message, "هذا الإعداد مخصص لمشرفي المجموعة.")
         return
     en = user_language(user_id) == "en"
     set_setting(chat_id, "games_enabled", 1 if enabled else 0)
+    # One switch closes every game, not only the ones that move money: the
+    # spelling games, tips, stealing, duels, castles, clubs, quizzes, investing
+    # and luck all follow, and the features screen shows the same state.
+    remembered = _games_lock_remembered(chat_id)
+    for game_feature in GAMES_LOCK_FEATURES:
+        feature_key = FEATURE_SETTING.get(game_feature)
+        if not feature_key:
+            continue
+        if enabled:
+            # Only the switches this lock closed are reopened, so a feature the
+            # owner closed himself stays closed.
+            if game_feature in remembered:
+                set_setting(chat_id, feature_key, 1)
+        else:
+            if feature_enabled(chat_id, game_feature) and game_feature not in remembered:
+                remembered.append(game_feature)
+            set_setting(chat_id, feature_key, 0)
+    _set_games_lock_remembered(chat_id, [] if enabled else remembered)
     log_action(chat_id, user_id, None, "فتح الألعاب" if enabled else "قفل الألعاب", "typed command")
     send_reply(message, _econ_text(user_id, "games_on" if enabled else "games_off", en=en))
 
@@ -5915,16 +5997,16 @@ def _economy_help_command(message, rest):
     pairs = [
         ("<b>الرصيد</b> · ف · فلوسي · فلوس @عضو",
          "<b>Balance</b> · ف · فلوسي · فلوس @member"),
-        (f"<b>استثمار</b> · استثمار أو اس «المبلغ» · تس = كل رصيدك — الحد الأدنى {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}، نجاح أو فشل، وبعدها انتظار",
-         f"<b>Invest</b> · استثمار or اس <amount> · تس = your whole balance — minimum {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}, success or failure, then a wait"),
-        (f"<b>حظ</b> · حظ أو ح «المبلغ» · تح = كل رصيدك — الحد الأدنى {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}، يا تدبل يا تخسر",
-         f"<b>Luck</b> · حظ or ح <amount> · تح = your whole balance — minimum {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}, double or lose"),
+        (f"<b>استثمار</b> · استثمار أو اس «المبلغ» · تس = كل رصيدك ↢ الحد الأدنى {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}، نجاح أو فشل، وبعدها انتظار",
+         f"<b>Invest</b> · استثمار or اس <amount> · تس = your whole balance ↢ minimum {_econ_money(ECONOMY_INVEST_MIN, user_id, en)}, success or failure, then a wait"),
+        (f"<b>حظ</b> · حظ أو ح «المبلغ» · تح = كل رصيدك ↢ الحد الأدنى {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}، يا تدبل يا تخسر",
+         f"<b>Luck</b> · حظ or ح <amount> · تح = your whole balance ↢ minimum {_econ_money(ECONOMY_LUCK_MIN, user_id, en)}, double or lose"),
         ("<b>الراتب</b> · راتب أو رت · وظائف أو وظ · اشتغل أو شغل «الوظيفة»",
          "<b>Salary</b> · راتب or رت · وظائف or وظ · اشتغل or شغل <job>"),
         ("<b>المتجر</b> · متجر أو مت · اشتري أو شرا «الحاجة» · ممتلكاتي أو مم",
          "<b>Shop</b> · متجر or مت · اشتري or شرا <item> · ممتلكاتي or مم"),
-        (f"<b>النادي</b> · نادي أو ند · انشئ نادي «اسم» · ضم لاعب «اسم» · تدريب «اسم» — الرسوم {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} للنادي",
-         f"<b>Club</b> · نادي or ند · انشئ نادي <name> · ضم لاعب <name> · تدريب <name> — {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} per club"),
+        (f"<b>النادي</b> · نادي أو ند · انشئ نادي «اسم» · ضم لاعب «اسم» · تدريب «اسم» ↢ الرسوم {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} للنادي",
+         f"<b>Club</b> · نادي or ند · انشئ نادي <name> · ضم لاعب <name> · تدريب <name> ↢ {_econ_money(ECONOMY_CLUB_FEE, user_id, en)} per club"),
         ("<b>التحويل</b> · تحويل أو حو «المبلغ» @عضو أو بالرد على رسالته",
          "<b>Transfer</b> · تحويل or حو <amount> @member, or as a reply to their message"),
         ("<b>الترتيب</b> · الأغنياء أو اغ",
@@ -6198,10 +6280,10 @@ GAMES_SERVICES_COPY = {
     "rps_paper": ("ورقة", "Paper"),
     "rps_scissors": ("مقص", "Scissors"),
     "rps_prompt": ("✊✋✌️ <b>حجرة ورقة مقص</b>\nلعب مع جود في رسالة واحدة.\n"
-                   "اكتب: حجرة ورقة مقص حجرة — أو ورقة، أو مقص.\n"
+                   "اكتب: حجرة ورقة مقص حجرة ↢ أو ورقة، أو مقص.\n"
                    "مثال: حجرة ورقة مقص مقص",
                    "✊✋✌️ <b>Rock paper scissors</b>\nOne round per message, against the bot.\n"
-                   'Type: "حجرة ورقة مقص حجرة" — or ورقة, or مقص.\nExample: حجرة ورقة مقص مقص'),
+                   'Type: "حجرة ورقة مقص حجرة" ↢ or ورقة, or مقص.\nExample: حجرة ورقة مقص مقص'),
     "rps_win": ("🏆 كسبت الجولة", "🏆 You won the round"),
     "rps_lose": ("😅 خسرت الجولة", "😅 You lost the round"),
     "rps_draw": ("🤝 تعادل", "🤝 A draw"),
@@ -6214,13 +6296,13 @@ GAMES_SERVICES_COPY = {
     "xo_lobby": ("{player} بدأ لعبة <b>X</b>.\nيحتاج لاعب ثاني: يرد على الرسالة هذي ويكتب اكس اوه، أو يكتب اكس اوه لوحده.",
                  "{player} took <b>X</b>.\nA second player joins by replying to this message with اكس اوه, or by sending اكس اوه."),
     "xo_lobby_footer": ("ما فيه زراير، كل شي مكتوبة.", "No buttons; everything is typed."),
-    "xo_waiting": ("ناطر لاعب ثاني يا {player}.\nما تلعب لحالك — أحد يكتب اكس اوه ويدخل معاك.",
-                   "Waiting for a second player, {player}.\nYou cannot play alone — someone types اكس اوه to join."),
+    "xo_waiting": ("ناطر لاعب ثاني يا {player}.\nما تلعب لحالك ↢ أحد يكتب اكس اوه ويدخل معاك.",
+                   "Waiting for a second player, {player}.\nYou cannot play alone ↢ someone types اكس اوه to join."),
     "xo_joined": ("{player} دخل <b>O</b>.\nالدور على {first} (X).",
                   "{player} joined as <b>O</b>.\n{first} (X) moves first."),
     "xo_busy": ("في لعبة اكس اوه شغالة في المجموعة الحين بين {x} و{o}.\nخلصوها الأول وبعدين ابدأ لعبة جديدة.",
                 "A tic tac toe game is already running between {x} and {o}.\nFinish it before starting a new one."),
-    "xo_turn": ("دور <b>{mark}</b> — {player}.", "<b>{mark}</b> to move — {player}."),
+    "xo_turn": ("دور <b>{mark}</b> ↢ {player}.", "<b>{mark}</b> to move ↢ {player}."),
     "xo_footer": ("اكتب رقم الخانة رد على الرسالة هذي (1-9).",
                   "Reply to this message with the cell number (1-9)."),
     "xo_not_your_turn": ("مو دورك. الدور على {player} ({mark}).",
@@ -6230,13 +6312,13 @@ GAMES_SERVICES_COPY = {
     "xo_bad_cell": ("اكتب رقم من 1 لـ 9 بس، رد على لوحة اللعبة.",
                     "Reply to the board with a number from 1 to 9."),
     "xo_win": ("🏆 {player} كسب ({mark})", "🏆 {player} wins ({mark})"),
-    "xo_draw": ("🤝 تعادل — اللوحة اتملت", "🤝 A draw — the board is full"),
+    "xo_draw": ("🤝 تعادل ↢ اللوحة اتملت", "🤝 A draw ↢ the board is full"),
     "xo_expired": ("⏳ لعبة اكس اوه اللي كانت مفتوحة اتلغت لأن محدش كمّلها.\nلو أبغى تلعب: اكتب اكس اوه.",
                    "⏳ The open tic tac toe game expired because nobody finished it.\nSend اكس اوه to play."),
     # ── سوالفكم ──
     "soalef_title": ("💬 سوالفكم", "💬 Word chain"),
-    "soalef_lobby": ("الحرف: <b>{letter}</b>\nاللاعبين: <b>{count}/3</b> — {names}\nمحتاج {missing} بعد: اكتبوا سوالفكم.",
-                     "Letter: <b>{letter}</b>\nPlayers: <b>{count}/3</b> — {names}\n{missing} more: send سوالفكم."),
+    "soalef_lobby": ("الحرف: <b>{letter}</b>\nاللاعبين: <b>{count}/3</b> ↢ {names}\nمحتاج {missing} بعد: اكتبوا سوالفكم.",
+                     "Letter: <b>{letter}</b>\nPlayers: <b>{count}/3</b> ↢ {names}\n{missing} more: send سوالفكم."),
     "soalef_lobby_footer": ("لما نكمل تلاتة، كل واحد يكتب كلمة تبدأ بآخر حرف من كلمة اللي قبله، رد على رسالة البوت.",
                             "Once three players join, each sends a word starting with the last letter of the previous word, as a reply to the bot."),
     "soalef_full": ("السلسلة كاملة بثلاثة لاعبين. انتظروا لما تخلص.",
@@ -6263,10 +6345,10 @@ GAMES_SERVICES_COPY = {
                         "This chain is between {names}. Send سوالفكم to start a new one."),
     "soalef_accept": ("✅ {player}: <b>{word}</b>\nالحرف اللي بعده: <b>{letter}</b>\nدور {next}.",
                       "✅ {player}: <b>{word}</b>\nNext letter: <b>{letter}</b>\n{next} to move."),
-    "soalef_left": ("⏳ {player} وقته خلص وخرج من السلسلة.\nباقي: {names}.\nالحرف: <b>{letter}</b> — دور {next}.",
-                    "⏳ {player} ran out of time and left the chain.\nLeft: {names}.\nLetter: <b>{letter}</b> — {next} to move."),
+    "soalef_left": ("⏳ {player} وقته خلص وخرج من السلسلة.\nباقي: {names}.\nالحرف: <b>{letter}</b> ↢ دور {next}.",
+                    "⏳ {player} ran out of time and left the chain.\nLeft: {names}.\nLetter: <b>{letter}</b> ↢ {next} to move."),
     "soalef_end_time": ("⌛ انتهى وقت سوالفكم", "⌛ Time is up for the chain"),
-    "soalef_end_one": ("🏁 خلصت سوالفكم — فضل لاعب واحد", "🏁 The chain ended — one player left"),
+    "soalef_end_one": ("🏁 خلصت سوالفكم ↢ فضل لاعب واحد", "🏁 The chain ended ↢ one player left"),
     "soalef_report_row": ("{index}. {player}: {word}", "{index}. {player}: {word}"),
     "soalef_report_none": ("محدش كتب كلمة.", "Nobody sent a word."),
     "soalef_report_footer": ("الكلام اللي اتقال: {count}.", "Words said: {count}."),
@@ -6299,14 +6381,14 @@ GAMES_SERVICES_COPY = {
     "prayer_row": ("{name}: <b>{time}</b>", "{name}: <b>{time}</b>"),
     "prayer_footer": ("اليوم: {date} · التوقيت المحلي للمدينة.", "Date: {date} · The city's local time."),
     # ── جنسي ──
-    "gender_usage": ("اكتب: تحديد جنسي ولد — أو تحديد جنسي بنت.\nوللعرض: جنسي — ولعرض جنس عضو ثاني: جنسه بالرد على رسالته.",
-                     'Type "تحديد جنسي ولد" or "تحديد جنسي بنت".\nTo show yours: جنسي — for another member: جنسه as a reply.'),
+    "gender_usage": ("اكتب: تحديد جنسي ولد ↢ أو تحديد جنسي بنت.\nوللعرض: جنسي ↢ ولعرض جنس عضو ثاني: جنسه بالرد على رسالته.",
+                     'Type "تحديد جنسي ولد" or "تحديد جنسي بنت".\nTo show yours: جنسي ↢ for another member: جنسه as a reply.'),
     "gender_bad_value": ("الجنس يكون ولد أو بنت فقط. مثال: تحديد جنسي ولد",
                          "The gender is either ولد or بنت. Example: تحديد جنسي ولد"),
     "gender_set": ("✅ سجلت جنسك: <b>{gender}</b>.", "✅ Saved: <b>{gender}</b>."),
     "gender_same": ("جنسك مسجل بالفعل: <b>{gender}</b>.", "Already saved: <b>{gender}</b>."),
     "gender_removed": ("🗑️ مسحت الجنس المسجل عندك.", "🗑️ Your saved gender was removed."),
-    "gender_none": ("🗑️ ما فيه جنس مسجل عندك. اكتب: تحديد جنسي ولد — أو بنت.",
+    "gender_none": ("🗑️ ما فيه جنس مسجل عندك. اكتب: تحديد جنسي ولد ↢ أو بنت.",
                     '🗑️ No gender saved for you. Type "تحديد جنسي ولد" or "تحديد جنسي بنت".'),
     "gender_show": ("👤 <b>{name}</b>\nالجنس: <b>{gender}</b>", "👤 <b>{name}</b>\nGender: <b>{gender}</b>"),
     "gender_show_none": ("👤 <b>{name}</b>\nالجنس: ما هو مسجل.", "👤 <b>{name}</b>\nGender: not saved."),
@@ -6317,10 +6399,10 @@ GAMES_SERVICES_COPY = {
     "gender_male": ("ولد", "Boy"),
     "gender_female": ("بنت", "Girl"),
     # ── الانشاء ──
-    "created_title": ("📅 تاريخ إنشاء الحساب — تقريبي", "📅 Account creation — approximate"),
+    "created_title": ("📅 تاريخ إنشاء الحساب ↢ تقريبي", "📅 Account creation ↢ approximate"),
     "created_row_id": ("رقم الحساب: <code>{account_id}</code>", "Account id: <code>{account_id}</code>"),
     "created_row_year": ("التقدير: حوالي <b>{year}</b> ↢ بين {low} و{high}.",
-                         "Estimate: around <b>{year}</b> — between {low} and {high}."),
+                         "Estimate: around <b>{year}</b> ↢ between {low} and {high}."),
     "created_row_new": ("التقدير: <b>{year}</b> أو بعدها.", "Estimate: <b>{year}</b> or later."),
     "created_footer": ("تيليجرام ما تنشر تاريخ الإنشاء الحقيقي، وذا تقدير من رقم الحساب. الرقم الأكبر = حساب أحدث.",
                        "Telegram does not publish the real date; this is an estimate from the account id. A bigger id means a newer account."),
@@ -6375,7 +6457,7 @@ def _gs_number(value, digits=2):
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return "—"
+        return "·"
     if number >= 1000:
         return f"{number:,.0f}"
     text = f"{number:,.{digits}f}"
@@ -6574,11 +6656,11 @@ def _weather_state(code, en):
     try:
         value = int(code)
     except (TypeError, ValueError):
-        return "—" if not en else "—"
+        return "unknown" if en else "غير معروف"
     for codes, labels in WEATHER_STATES:
         if value in codes:
             return labels[1] if en else labels[0]
-    return "—"
+    return "unknown" if en else "غير معروف"
 
 
 def _weather_now(city):
@@ -6730,7 +6812,7 @@ def _service_weather_text(message, user_id, rest, en):
         _gs_text(user_id, "weather_row_humidity", en=en,
                  humidity=_gs_number(current.get("relative_humidity_2m"), 0) + "%"),
     ]
-    title_city = place["name"] + (f" — {place['country']}" if place.get("country") else "")
+    title_city = place["name"] + (f" ↢ {place['country']}" if place.get("country") else "")
     send_reply(message, ui_card(_gs_text(user_id, "weather_title", en=en, city=esc(title_city)),
                                 rows, footer=_gs_text(user_id, "service_source", en=en,
                                                       source="Open-Meteo")))
@@ -6754,8 +6836,8 @@ def _service_prayer_text(message, user_id, rest, en):
             continue
         rows.append(_gs_text(user_id, "prayer_row", en=en,
                              name=labels[1] if en else labels[0], time=value))
-    title_city = place["name"] + (f" — {place['country']}" if place.get("country") else "")
-    footer = _gs_text(user_id, "prayer_footer", en=en, date=esc(data.get("date") or "—"))
+    title_city = place["name"] + (f" ↢ {place['country']}" if place.get("country") else "")
+    footer = _gs_text(user_id, "prayer_footer", en=en, date=esc(data.get("date") or "·"))
     footer += "\n" + _gs_text(user_id, "service_source", en=en, source="AlAdhan")
     send_reply(message, ui_card(_gs_text(user_id, "prayer_title", en=en, city=esc(title_city)),
                                 rows, footer=footer))
@@ -7590,16 +7672,16 @@ CLUB_COPY = {
     "games_locked": ("🔒 الألعاب مقفولة، والنادي من ضمنها.", "🔒 The games are closed, clubs included."),
     "error": ("صار خطأ وأنا أنفّذ الأمر، وما صار أي تغيير. جرّبي مرة ثانية.",
               "Something went wrong and nothing changed. Try again."),
-    "no_club": ("<b>🏟️ ما فيه نادي باسمك</b>\nاكتب ↢ انشاء نادي «اسم النادي» — الرسوم {fee}.",
-                '🏟️ You have no club.\nType "انشاء نادي <name>" — the fee is {fee}.'),
+    "no_club": ("<b>🏟️ ما فيه نادي باسمك</b>\nاكتب ↢ انشاء نادي «اسم النادي» ↢ الرسوم {fee}.",
+                '🏟️ You have no club.\nType "انشاء نادي <name>" ↢ the fee is {fee}.'),
     "created": ("✅ عملت نادي <b>{name}</b> بـ {fee}.\nرصيدك الآن: <b>{balance}</b>.\n"
                 "ضم لاعبين بـ: شراء لاعبين.",
                 "✅ <b>{name}</b> is yours for {fee}.\nYour balance now: <b>{balance}</b>.\n"
                 'Buy players with "شراء لاعبين".'),
     "exists": ("عندك نادي بالفعل: <b>{name}</b>. اكتب نادي تشوفه.",
                'You already have a club: <b>{name}</b>. Send "نادي" to see it.'),
-    "create_usage": ("اكتب: انشاء نادي «اسم النادي» — الرسوم {fee}.",
-                     'Type "انشاء نادي <name>" — the fee is {fee}.'),
+    "create_usage": ("اكتب: انشاء نادي «اسم النادي» ↢ الرسوم {fee}.",
+                     'Type "انشاء نادي <name>" ↢ the fee is {fee}.'),
     "no_money": ("ما عندك كفاية. المطلوب {cost} ورصيدك {balance}.",
                  "Not enough money. You need {cost} and your balance is {balance}."),
     "card_title": ("🪪 {name}", "🏟️ {name}"),
@@ -7664,8 +7746,8 @@ CLUB_COPY = {
                   "+{points} نقطة و +1 مهارة للاعبين، و{loser} -1 مهارة من لاعبين.",
                   "🏆 <b>{winner} won the match</b>\n{winner_skill} vs {loser_skill}\n"
                   "+{points} points and +1 skill for two players; {loser} loses 1 skill from two players."),
-    "match_draw": ("🤝 <b>تعادل</b>\n{first} {first_skill} — {second} {second_skill}\n+{points} نقطة للطرفين.",
-                   "🤝 <b>A draw</b>\n{first} {first_skill} — {second} {second_skill}\n+{points} points each."),
+    "match_draw": ("🤝 <b>تعادل</b>\n{first} {first_skill} ↢ {second} {second_skill}\n+{points} نقطة للطرفين.",
+                   "🤝 <b>A draw</b>\n{first} {first_skill} ↢ {second} {second_skill}\n+{points} points each."),
     "change_usage": ("اكتب: تغير النادي «الاسم الجديد». بينمسح كل لاعبينك.",
                      'Type "تغير النادي <new name>". All your players are deleted.'),
     "changed": ("🔄 ناديك صار <b>{name}</b>، وكل اللاعبين انمسحوا.\nنقاط الدوري زي ما هي: <b>{points}</b>.",
@@ -7674,7 +7756,7 @@ CLUB_COPY = {
     "deleted_none": ("ما فيه نادي باسمك أبدًا.", "You have no club to delete."),
     "top_title": ("🥇 توب النوادي", "🏆 Top clubs"),
     "top_row": ("{index}. {name} ↢ <b>{points}</b> نقطة · مهارة {skill}",
-                "{index}. {name} — <b>{points}</b> points · skill {skill}"),
+                "{index}. {name} ↢ <b>{points}</b> points · skill {skill}"),
     "top_empty": ("ما فيه نوادي في المجموعة. ابدأ بـ: انشاء نادي «اسم».",
                   'No clubs here yet. Start with "انشاء نادي <name>".'),
     "top_footer": ("الترتيب بنقاط الدوري، وبعده نقاط المهارة.",
@@ -7696,15 +7778,15 @@ CLUB_COPY = {
     "league_title": ("🏆 الدوري", "🏆 The league"),
     "league_row_hour": ("دوري الساعة: {hour}", "This hour's league: {hour}"),
     "league_row_status": ("الحالة: {status}", "Status: {status}"),
-    "league_status_open": ("مفتوح — القرعة {when}", "Open — draw {when}"),
-    "league_status_running": ("القرعة اتعملت، النتايج جاية", "Draw made, results on the way"),
+    "league_status_open": ("مفتوح ↢ القرعة {when}", "Open ↢ draw {when}"),
+    "league_status_running": ("القرعة انسوّت، والنتايج جاية", "Draw made, results on the way"),
     "league_row_clubs": ("النوادي: <b>{count}/10</b>", "Clubs: <b>{count}/10</b>"),
     "league_row_club": ("{index}. {name} ↢ مهارة {skill}", "{index}. {name} ↢ skill {skill}"),
     "league_row_none": ("ما فيه نادي دخل الساعة هذي. اكتب: انضمام للدوري.",
                         'No club has joined this hour. Send "انضمام للدوري".'),
     "league_last_title": ("📊 نتيجة آخر دوري", "Last league result"),
     "league_last_row": ("{first} {first_skill} ↢ {second} {second_skill} · {outcome}",
-                        "{first} {first_skill} — {second} {second_skill} · {outcome}"),
+                        "{first} {first_skill} ↢ {second} {second_skill} · {outcome}"),
     "league_outcome_win": ("{name} كسب", "{name} won"),
     "league_outcome_draw": ("تعادل", "Draw"),
     "league_bye": ("{name} عدى من غير خصم", "{name} had a bye"),
@@ -7914,7 +7996,7 @@ def _club_buy_players(message, en):
                 "VALUES(?,?,?,?,?,?)",
                 (int(chat_id), int(user_id), key, name, skill, now),
             )
-            names.append(f"• {esc(name)} — مهارة {skill}" if not en else f"• {esc(name)} — skill {skill}")
+            names.append(f"• {esc(name)} ↢ مهارة {skill}" if not en else f"• {esc(name)} ↢ skill {skill}")
     refreshed = _club_row(chat_id, user_id) or {"players": []}
     key_name = "buy_partial" if count < CLUB_PLAYERS_PACK_SIZE else "buy_ok"
     send_reply(message, _club_text(
@@ -8502,7 +8584,7 @@ def _club_command(text_value):
         return None
     parts = normalized.split()
     head, rest = parts[0], parts[1:]
-    if normalized in {"نادي", "النادي", "club"}:
+    if normalized in {"نادي", "النادي", "ند", "club"}:
         return ("show", [])
     if head in {"انشاء", "انشئ", "انشي", "نشئ", "نشي", "create"} and rest[:1] in (["نادي"], ["club"]):
         return ("create", rest[1:])
@@ -8600,8 +8682,6 @@ TIP_DAILY_CAP = 9000
 TIKKA_COOLDOWN = 30
 TIKKA_ROUND_TTL = 180
 TIKKA_WRONG_LIMIT = 6
-TIKKA_BASE_PRIZE = 10
-TIKKA_SPEED_MAX = 20
 STEAL_MIN = 100
 STEAL_MAX_PERCENT = 15
 STEAL_FINE_PERCENT = 10
@@ -8622,12 +8702,8 @@ B5_COPY = {
     "tikka_how": ("ابعت الحروف مفصولة بمسافات، مثال: <code>{example}</code>",
                   "Send the letters separated by spaces, for example: <code>{example}</code>"),
     "tikka_correct": ("✅ فكيتها صح", "✅ You unscrambled it"),
-    "tikka_wrong": ("❌ ما صح إلى الحين. جرّب مرة ثانية — الحروف: <b>{letters}</b>",
-                    "❌ Not yet. Try again — the letters are <b>{letters}</b>"),
-    "tikka_lost": ("⌛ خلصت المحاولات. اكتب فكك من جديد.",
-                   "⌛ No attempts left. Send فكك again."),
-    "tikka_usage": ("اكتب: فكك — وأنا أختار كلمة عشوائية وتفكها.",
-                    "Send: فكك — I pick a random word and you unscramble it."),
+    "tikka_usage": ("اكتب: فكك ↢ وأنا أختار كلمة عشوائية وتفكها.",
+                    "Send: فكك ↢ I pick a random word and you unscramble it."),
     "steal": ("زرف", "Steal"),
     "steal_usage": ("رد على رسالة العضو واكتب: زرف", "Reply to the member's message and send: زرف"),
     "steal_self": ("ما تزرف من نفسك ولا من حد أعلى منك.", "You cannot steal from yourself or from someone above you."),
@@ -8644,7 +8720,7 @@ B5_COPY = {
     "market_empty": ("ما فيه شي معروضة الحين. اعرض شي: سوق بيع «الحاجة» «السعر»",
                      "Nothing is listed. List something: سوق بيع <item> <price>"),
     "market_row": ("{index}. {item} ×{count} ↢ <b>{price}</b> ↢ من {seller}",
-                   "{index}. {item} ×{count} — <b>{price}</b> — by {seller}"),
+                   "{index}. {item} ×{count} ↢ <b>{price}</b> ↢ by {seller}"),
     "market_usage": ("اكتب: سوق بيع «الحاجة» «السعر» · سوق اشتري «رقم» · سوق الغاء «رقم»",
                      "Send: سوق بيع <item> <price> · سوق اشتري <number> · سوق الغاء <number>"),
     "market_listed": ("✅ عرضت {item} ×{count} بـ<b>{price}</b> · رسوم العرض <b>{fee}</b> · رصيدك <b>{balance}</b>",
@@ -8662,7 +8738,7 @@ B5_COPY = {
     "market_cancelled": ("✅ اتلغى عرض {item} ورجعتلك.", "✅ The {item} listing was cancelled and returned."),
     "weekly": ("جوائز الأسبوع", "Weekly prizes"),
     "weekly_row": ('{place} ↢ {name} ↢ {amount}',
-                 '{place} ↢ {name} — {amount}'),
+                 '{place} ↢ {name} ↢ {amount}'),
     "weekly_none": ("إلى الحين محدش استخدم نظام الفلوس. اكتب ف تبدأ.",
                     "Nobody has used the money system yet. Send ف to start."),
     "weekly_paid_title": ('جوائز الأسبوع',
@@ -8687,7 +8763,7 @@ B5_COPY = {
     "duel_cancel": ("الغاء مبارزة", "Cancel the duel"),
     "duel_cancelled": ("✅ اتلغت مبارزتك.", "✅ Your duel was cancelled."),
     "duel_no_cancel": ("ما فيه مبارزة منك تلغيها.", "You have no duel to cancel."),
-    "confirm_needed": ("متأكدة؟ اكتب: تأكيد — خلال دقيقة.", "Are you sure? Send: تأكيد — within a minute."),
+    "confirm_needed": ("متأكدة؟ اكتب: تأكيد ↢ خلال دقيقة.", "Are you sure? Send: تأكيد ↢ within a minute."),
     "confirm_done": ("✅ اتنفذ.", "✅ Done."),
     "confirm_expired": ("انتهت مهلة التأكيد، ماحصلش أي تغيير.", "The confirmation expired; nothing changed."),
     "confirm_none": ("ما فيه شي ناطرة تأكيد.", "Nothing is waiting for a confirmation."),
@@ -8748,7 +8824,7 @@ def _b5_tip_today(chat_id, user_id):
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     with db() as conn:
         row = conn.execute("SELECT total FROM b5_tips WHERE chat_id=? AND user_id=? AND day=?",
-                           (int(chat_id), int(user_id), day)).fetchone()
+                           (ACCOUNT_CHAT, int(user_id), day)).fetchone()
     return int(row["total"]) if row else 0
 
 
@@ -8758,11 +8834,7 @@ def _b5_tip_record(chat_id, user_id, amount):
         conn.execute(
             "INSERT INTO b5_tips(chat_id,user_id,day,total) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,user_id,day) DO UPDATE SET total=total+excluded.total",
-            (int(chat_id), int(user_id), day, int(amount)))
-
-
-def _b5_balance_row(user_id, balance, en):
-    return f"{'Balance' if en else 'الرصيد'}: <b>{_econ_money(balance, user_id, en)}</b>"
+            (ACCOUNT_CHAT, int(user_id), day, int(amount)))
 
 
 def _b5_tip(message, en):
@@ -8773,11 +8845,13 @@ def _b5_tip(message, en):
                                      wait=_econ_duration(remaining, user_id, en)))
         return
     spent = _b5_tip_today(chat_id, user_id)
-    if spent + TIP_MAX > TIP_DAILY_CAP:
+    room = TIP_DAILY_CAP - spent
+    if room <= 0:
         send_reply(message, _b5_text(user_id, "tip_cap", en=en,
                                      cap=_econ_money(TIP_DAILY_CAP, user_id, en)))
         return
-    amount = TIP_MIN + secrets.randbelow(TIP_MAX - TIP_MIN + 1)
+    # A tip never overfills the daily cap: it pays what is still allowed.
+    amount = min(TIP_MIN + secrets.randbelow(TIP_MAX - TIP_MIN + 1), room)
     _b5_tip_record(chat_id, user_id, amount)
     balance = _econ_credit(chat_id, user_id, amount)
     log_action(chat_id, user_id, user_id, "بقشيش", str(amount))
@@ -8854,33 +8928,19 @@ def _tikka_answer(message, text, en):
     if not spelled and sorted(guess) != sorted(state["word"]):
         return False
     if guess != state["word"]:
-        with _TIKKA_LOCK:
-            current = _TIKKA_ROUNDS.get(chat_id)
-            tries = int(current.get("tries", 0)) + 1 if current else TIKKA_WRONG_LIMIT
-            if current:
-                current["tries"] = tries
-            if tries >= TIKKA_WRONG_LIMIT:
-                _TIKKA_ROUNDS.pop(chat_id, None)
-        if tries >= TIKKA_WRONG_LIMIT:
-            b5_card(message, _b5_text(user_id, "tikka", en=en),
-                    _b5_text(user_id, "tikka_lost", en=en))
-        else:
-            b5_card(message, _b5_text(user_id, "tikka", en=en),
-                    _b5_text(user_id, "tikka_wrong", en=en,
-                             letters=esc(" ".join(state["scrambled"]))))
-        return True
+        # No attempt counter and no wrong-guess reply: the round simply stays open
+        # until its own time runs out.
+        return False
     with _TIKKA_LOCK:
         _TIKKA_ROUNDS.pop(chat_id, None)
     elapsed = max(0, int(time.time() - float(state["started"])))
-    prize = max(5, TIKKA_BASE_PRIZE + TIKKA_SPEED_MAX - elapsed)
-    balance = _econ_credit(chat_id, user_id, prize)
-    log_action(chat_id, user_id, user_id, "فكك", f"{state['word']} {prize}")
-    b5_card(message, _b5_text(user_id, "tikka", en=en),
-            _b5_text(user_id, "tikka_correct", en=en),
-            [f"{'Word' if en else 'الكلمة'}: <b>{esc(state['word'])}</b>",
-             f"{'Seconds' if en else 'الثواني'}: <b>{elapsed}</b>",
-             f"{'Prize' if en else 'الجائزة'}: <b>{_econ_money(prize, user_id, en)}</b>",
-             _b5_balance_row(user_id, balance, en)])
+    amount, balance, refusal = award_game_prize(chat_id, user_id, "tikka",
+                                                seconds=elapsed, en=en)
+    log_action(chat_id, user_id, user_id, "فكك", f"{state['word']} {amount}")
+    rows = [f"{'Word' if en else 'الكلمة'} ↢ <b>{esc(state['word'])}</b>"]
+    rows += game_result_rows(user_id, en, seconds=elapsed, amount=amount, balance=balance,
+                             refusal=refusal, game_key="tikka")
+    send_reply(message, ui_card(_b5_text(user_id, "tikka", en=en), rows))
     return True
 
 
@@ -8905,10 +8965,12 @@ def _b5_cooldown(chat_id, user_id, slot, cooldown):
     place, so no command can be repeated fast enough to farm the wallet.
     """
     now = time.time()
+    # The wallet is one account for the whole person, so the cooldown is kept on
+    # that account too: a member cannot play one game in every group at once.
     with db() as conn:
         row = conn.execute(
             "SELECT last_at FROM batch2_cooldowns WHERE chat_id=? AND user_id=? AND slot=?",
-            (int(chat_id), int(user_id), str(slot))).fetchone()
+            (ACCOUNT_CHAT, int(user_id), str(slot))).fetchone()
         last = float(row["last_at"]) if row else 0.0
         remaining = float(cooldown) - (now - last)
         if remaining > 0:
@@ -8916,7 +8978,7 @@ def _b5_cooldown(chat_id, user_id, slot, cooldown):
         conn.execute(
             "INSERT INTO batch2_cooldowns(chat_id,user_id,slot,last_at) VALUES(?,?,?,?) "
             "ON CONFLICT(chat_id,user_id,slot) DO UPDATE SET last_at=excluded.last_at",
-            (int(chat_id), int(user_id), str(slot), now))
+            (ACCOUNT_CHAT, int(user_id), str(slot), now))
     return True, 0
 
 
@@ -9258,7 +9320,7 @@ def _b5_club_price(name):
 
 def _b5_club_catalogue_card(message, en):
     user_id = message.from_user.id
-    rows = [f"{esc(name)} — <b>{_econ_money(price, user_id, en)}</b>"
+    rows = [f"{esc(name)} ↢ <b>{_econ_money(price, user_id, en)}</b>"
             for name, price in B5_CLUB_CATALOGUE]
     b5_card(message, _b5_text(user_id, "club", en=en),
             _b5_text(user_id, "club_pick", en=en), rows)
@@ -9420,16 +9482,16 @@ B5_COPY.update({
     "summary_off": ("تم إيقاف الملخص اليومي.", "The daily summary is off."),
     "summary_admin": ("الأمر هذا لمشرفي المجموعة.", "This command is for the group administrators."),
     "duel": ("مبارزة", "Duel"),
-    "duel_usage": ("رد على رسالة العضو واكتب: مبارزة «المبلغ» — الحد الأدنى {minimum}.",
-                   "Reply to the member and send: مبارزة <amount> — the minimum is {minimum}."),
+    "duel_usage": ("رد على رسالة العضو واكتب: مبارزة «المبلغ» ↢ الحد الأدنى {minimum}.",
+                   "Reply to the member and send: مبارزة <amount> ↢ the minimum is {minimum}."),
     "duel_self": ("ما تبارز نفسك.", "You cannot challenge yourself."),
     "duel_protected": ("ما تبارز حد أعلى منك.", "You cannot challenge someone above you."),
     "duel_pending": ("في مبارزة مفتوحة في المجموعة الحين. انطر لما تخلص.",
                      "A duel is already open in this group. Wait for it to finish."),
     "duel_started": ("⚔️ <b>مبارزة</b>\\n{challenger} تحدى {target} على <b>{stake}</b>.\\n"
-                     "على {target} يكتب: قبول — خلال خمس دقايق.",
+                     "على {target} يكتب: قبول ↢ خلال خمس دقايق.",
                      "⚔️ <b>A duel</b>\\n{challenger} challenged {target} for <b>{stake}</b>.\\n"
-                     "{target} answers with: قبول — within five minutes."),
+                     "{target} answers with: قبول ↢ within five minutes."),
     "duel_no_stake": ("ما عندك كفاية للمبارزة هذي. المطلوب {stake} ورصيدك {balance}.",
                       "You do not have enough for that duel. It needs {stake} and you have {balance}."),
     "duel_target_no_stake": ("{name} معندوش المبلغ هذا، فالمبارزة اتلغت.",
@@ -9984,8 +10046,8 @@ TRIGGER_BODY_MAX = 400
 B5_COPY.update({
     "trigger": ("ردود الكلمات", "Keyword replies"),
     "trigger_owner": ("الأمر هذا لمالك المجموعة.", "This command is for the group owner."),
-    "trigger_usage": ("اكتب: اضف رد «الكلمة» «الرد» — مثال: اضف رد سم سم الله عدوك",
-                      "Send: اضف رد <word> <reply> — for example: اضف رد سم سم الله عدوك"),
+    "trigger_usage": ("اكتب: اضف رد «الكلمة» «الرد» ↢ مثال: اضف رد سم سم الله عدوك",
+                      "Send: اضف رد <word> <reply> ↢ for example: اضف رد سم سم الله عدوك"),
     "trigger_added": ("✅ الكلمة <b>{word}</b> صار ليها رد.", "✅ <b>{word}</b> now has a reply."),
     "trigger_full": ("وصلت الحد ({maximum} كلمة). امسح واحدة الأول.",
                      "You reached the limit ({maximum} words). Delete one first."),
@@ -10117,11 +10179,11 @@ CARD_TYPES = ("فيزا", "ماستر")
 
 B5_COPY.update({
     "account": ("حسابي", "My account"),
-    "account_exists": ("عندك حساب بالفعل: <b>{bank}</b> — <code>{number}</code>. اكتب: حسابي",
-                       "You already have an account: <b>{bank}</b> — <code>{number}</code>. Send: حسابي"),
+    "account_exists": ("عندك حساب بالفعل: <b>{bank}</b> ↢ <code>{number}</code>. اكتب: حسابي",
+                       "You already have an account: <b>{bank}</b> ↢ <code>{number}</code>. Send: حسابي"),
     "account_usage": ("اكتب: انشاء حساب «البنك» «نوع الكارت»\nالبنوك ↤ {banks}\nالكروت ↤ {cards}",
                       "Send: انشاء حساب <bank> <card type>\nBanks ↤ {banks}\nCards ↤ {cards}"),
-    "account_created": ("✅ اتفتح حسابك في <b>{bank}</b> بكارت <b>{card}</b>",
+    "account_created": ("✅ انفتح حسابك في <b>{bank}</b> ببطاقة <b>{card}</b>",
                         "✅ Your account is open at <b>{bank}</b> with a <b>{card}</b> card"),
     "account_missing": ("الحساب ↢ ما عندك حساب بنكي بعد\n"
                         "الخطوة ↢ اكتب انشاء حساب\n"
@@ -10132,7 +10194,7 @@ B5_COPY.update({
     "account_row_name": ("الاسم: <b>{name}</b>", "Name: <b>{name}</b>"),
     "account_row_number": ("رقم الحساب: <code>{number}</code>", "Account number: <code>{number}</code>"),
     "account_row_bank": ('البنك ↢ {bank} ↢ {card}',
-                 'Bank ↢ {bank} — {card}'),
+                 'Bank ↢ {bank} ↢ {card}'),
     "account_row_balance": ("الرصيد: <b>{balance}</b>", "Balance: <b>{balance}</b>"),
     "account_row_stolen": ("اتزرف منك: <b>{amount}</b>", "Stolen from you: <b>{amount}</b>"),
     "account_row_took": ("اللي زرفته: <b>{amount}</b>", "You stole: <b>{amount}</b>"),
@@ -10426,13 +10488,12 @@ B5_COPY.update({
     "kataba": ("ك", "ك"),
     "kataba_open": ("في كلمة مفتوحة، اكتبها الأول.", "A word is already open; type it first."),
     "kataba_cooldown": ("⏳ انطر {wait} قبل كلمة جديدة.", "⏳ Wait {wait} before a new word."),
-    "kataba_start": ("اكتب الكلمة ↢ {word}", "Type the word ↢ {word}"),
-    "kataba_win": ("✅ صح! الكلمة <b>{word}</b> في <b>{seconds}</b> ثانية.\\nكسبت {prize} — رصيدك صار {balance}.",
-                   "✅ Right! <b>{word}</b> in <b>{seconds}</b> seconds.\\nYou earned {prize} — balance is now {balance}."),
-    "kataba_wrong": ("❌ ما هي. جرّب مرة ثانية ({tries} محاولات فاضلة).",
-                     "❌ Not it. Try again ({tries} tries left)."),
-    "kataba_lost": ("⌛ خلصت المحاولات. الكلمة كانت <b>{word}</b>.",
-                    "⌛ Out of tries. The word was <b>{word}</b>."),
+    "kataba_start": ("الحروف ↢ <b>{word}</b>", "Letters ↢ <b>{word}</b>"),
+    "kataba_how": ("اكتب الكلمة كاملة في رسالة وحدة قبل ما الوقت يخلص، والكلمة {length} حروف.",
+                   "Send the whole word in one message. The word is {length} letters."),
+    "kataba_answer_row": ("الإجابة ↢ <b>{word}</b>", "Answer ↢ <b>{word}</b>"),
+    "kataba_win": ("✅ صح! الكلمة <b>{word}</b> في <b>{seconds}</b> ثانية.\\nكسبت {prize} ↢ رصيدك صار {balance}.",
+                   "✅ Right! <b>{word}</b> in <b>{seconds}</b> seconds.\\nYou earned {prize} ↢ balance is now {balance}."),
 })
 
 
@@ -10453,15 +10514,18 @@ def _kataba_start(message, en):
     if _kataba_round(chat_id) is not None:
         send_reply(message, _b5_text(user_id, "kataba_open", en=en))
         return
-    # No wait between rounds: once a round ends the member can start the next
-    # one straight away. The round's own 180 seconds and three tries are the
-    # only limits, so nothing caps how often they can play.
+    # The word is shown whole: this is a typing race, not a puzzle. The prize
+    # still goes through the one prize rule, so the daily cap holds.
     word = secrets.choice(TIKKA_WORDS)
     with _KATABA_LOCK:
         _KATABA_ROUNDS[chat_id] = {"word": word, "started": time.time(),
                                    "expires": time.time() + KATABA_TTL,
                                    "user_id": user_id, "tries": KATABA_TRIES}
-    send_reply(message, _b5_text(user_id, "kataba_start", en=en, word=esc(word)))
+    send_reply(message, ui_card(_b5_text(user_id, "kataba", en=en),
+                                [_b5_text(user_id, "kataba_start", en=en,
+                                          word=esc(word)),
+                                 _b5_text(user_id, "kataba_how", en=en,
+                                          length=len(word), tries=KATABA_TRIES)]))
 
 
 def _kataba_answer(message, text_value, en):
@@ -10474,29 +10538,19 @@ def _kataba_answer(message, text_value, en):
     if not typed:
         return False
     if typed != _normalize_ai_text(state["word"]):
-        with _KATABA_LOCK:
-            left = int(state["tries"]) - 1
-            if left <= 0:
-                _KATABA_ROUNDS.pop(chat_id, None)
-            else:
-                state["tries"] = left
-        if left <= 0:
-            b5_card(message, _b5_text(user_id, "kataba", en=en),
-                    _b5_text(user_id, "kataba_lost", en=en, word=esc(state["word"])))
-        else:
-            send_reply(message, _b5_text(user_id, "kataba_wrong", en=en, tries=left))
-        return True
+        # No attempts and no wrong-guess reply: a message that is not the word is
+        # ordinary chat, so the round stays open and the bot says nothing.
+        return False
     with _KATABA_LOCK:
         _KATABA_ROUNDS.pop(chat_id, None)
     elapsed = max(1, int(round(time.time() - float(state["started"]))))
-    prize = max(5, TIKKA_BASE_PRIZE + TIKKA_SPEED_MAX - elapsed)
-    balance = _econ_credit(chat_id, user_id, prize)
+    amount, balance, refusal = award_game_prize(chat_id, user_id, "kataba",
+                                                seconds=elapsed, en=en)
     log_action(chat_id, user_id, None, "ك", f"{state['word']} in {elapsed}s")
-    send_reply(message, "\n".join([
-        ("Correct answer" if en else "اجابة صحيحة") + " ↢ " + esc(state["word"]),
-        ("Seconds" if en else "عدد الثواني") + " ↢ " + f"{elapsed:.2f}",
-        ("Prize" if en else "الجايزة") + " ↢ " + _plain_money(prize, user_id, en),
-        ("Balance" if en else "رصيدك") + " ↢ " + _plain_money(balance, user_id, en)]))
+    rows = [_b5_text(user_id, "kataba_answer_row", en=en, word=esc(state["word"]))]
+    rows += game_result_rows(user_id, en, seconds=elapsed, amount=amount, balance=balance,
+                             refusal=refusal, game_key="kataba")
+    send_reply(message, ui_card(_b5_text(user_id, "kataba", en=en), rows))
     return True
 
 
@@ -10505,8 +10559,8 @@ def _kataba_answer(message, text_value, en):
 # ═════════════════════════════════════════════════════════════════════════════
 
 B6_COPY = {
-    "fiat_usage": ("اكتب: سعر 10 دولار — والعملات: دولار · ريال · يورو · جنيه",
-                   "Send: سعر 10 دولار — currencies: دولار · ريال · يورو · جنيه"),
+    "fiat_usage": ("اكتب: سعر 10 دولار ↢ والعملات: دولار · ريال · يورو · جنيه",
+                   "Send: سعر 10 دولار ↢ currencies: دولار · ريال · يورو · جنيه"),
     "fiat_card": ("💱 سعر الصرف", "💱 Exchange rate"),
     "fiat_row": ("{amount} {currency} = <b>{egp}</b>", "{amount} {currency} = <b>{egp}</b>"),
     "fiat_rate": ("سعر {currency} اليوم: <b>{rate}</b> جنيه", "Today's {currency} rate: <b>{rate}</b> EGP"),
@@ -10515,14 +10569,14 @@ B6_COPY = {
     "fiat_set_usage": ("اكتب: سعر الدولار 50", "Send: سعر الدولار 50"),
     "ranks": ("📊 عدد الرتب", "📊 Rank counts"),
     "ranks_row": ("{role}: <b>{count}</b> ↢ مرفوع فيهم <b>{promoted}</b>",
-                  "{role}: <b>{count}</b> — <b>{promoted}</b> promoted"),
+                  "{role}: <b>{count}</b> ↢ <b>{promoted}</b> promoted"),
     "ranks_empty": ("ما فيه رتب متعينة إلى الحين.", "No ranks assigned yet."),
     "ranks_admin": ("عدد الرتب للمشرفين.", "Rank counts are for the administrators."),
     "quiz": ("❓ اسئلة كت", "❓ Quiz"),
     "quiz_ask": ("❓ <b>{question}</b>\nعندك {seconds} ثانية، وأول إجابة صح تاخذ {prize}.",
                  "❓ <b>{question}</b>\nYou have {seconds} seconds; the first right answer takes {prize}."),
-    "quiz_win": ("✅ <b>{name}</b> جاوب صح: <b>{answer}</b>\nخذ {prize} — رصيده صار {balance}.",
-                 "✅ <b>{name}</b> answered right: <b>{answer}</b>\nTook {prize} — balance is now {balance}."),
+    "quiz_win": ("✅ <b>{name}</b> جاوب صح: <b>{answer}</b>\nخذ {prize} ↢ رصيده صار {balance}.",
+                 "✅ <b>{name}</b> answered right: <b>{answer}</b>\nTook {prize} ↢ balance is now {balance}."),
     "quiz_wrong": ("❌ ما الإجابة الصح.", "❌ Not the right answer."),
     "quiz_timeout": ("⌛ ما فيه حد جاوب. الإجابة كانت <b>{answer}</b>.",
                      "⌛ Nobody answered. It was <b>{answer}</b>."),
@@ -10537,8 +10591,8 @@ B6_COPY = {
     "quiz_full": ("البنك وصل الحد ({maximum} سؤال).", "The bank reached its limit ({maximum} questions)."),
     "lock_format": ("قفل تحويل الصيغ", "Format-conversion lock"),
     "lock_addcmd": ("قفل اضافة اوامر", "Command-adding lock"),
-    "lock_on": ("🔒 انقفل: {name}", "🔒 Locked: {name}"),
-    "lock_off": ("🔓 اتفتح: {name}", "🔓 Unlocked: {name}"),
+    "lock_on": ("🔒 انقفل ↢ {name}", "🔒 Locked: {name}"),
+    "lock_off": ("🔓 انفتح ↢ {name}", "🔓 Unlocked: {name}"),
     "format_blocked": ("🚫 تحويل الصيغ مقفول في المجموعة.", "🚫 Format conversion is locked in this group."),
     "addcmd_blocked": ("🚫 اضافة الأوامر مقفولة في المجموعة.", "🚫 Adding commands is locked in this group."),
     "protection_settings": ("🛡️ اعدادات الحماية", "🛡️ Protection settings"),
@@ -10711,7 +10765,7 @@ def b6_quiz_start(message, en):
         send_reply(message, b6_text(user_id, "quiz_empty", en=en))
         return
     row = secrets.choice(rows)
-    prize = max(5, TIKKA_BASE_PRIZE + TIKKA_SPEED_MAX)
+    prize = _game_prize_amount(QUIZ_SECONDS)
     with _QUIZ_LOCK:
         _QUIZ_ROUNDS[chat_id] = {"id": row["id"], "answer": _normalize_ai_text(row["answer"]),
                                  "answer_text": row["answer"],
@@ -10739,15 +10793,24 @@ def b6_quiz_answer(message, text_value, en):
         return False
     with _QUIZ_LOCK:
         _QUIZ_ROUNDS.pop(chat_id, None)
-    prize = max(5, TIKKA_BASE_PRIZE + TIKKA_SPEED_MAX)
-    balance = _econ_credit(chat_id, user_id, prize)
-    log_action(chat_id, user_id, user_id, "اسئلة كت", f"{state['id']} {prize}")
-    send_reply(message, ui_card(b6_text(user_id, "quiz", en=en),
-                                [b6_text(user_id, "quiz_win", en=en,
-                                         name=member_label(chat_id, user_id, "member" if en else "عضو"),
-                                         answer=esc(state["answer_text"]),
-                                         prize=_econ_money(prize, user_id, en),
-                                         balance=_econ_money(balance, user_id, en))]))
+    amount, balance, refusal = award_game_prize(chat_id, user_id, "quiz",
+                                                seconds=QUIZ_SECONDS, en=en)
+    log_action(chat_id, user_id, user_id, "اسئلة كت", f"{state['id']} {amount}")
+    rows = [b6_text(user_id, "quiz_win", en=en,
+                    name=member_label(chat_id, user_id, "member" if en else "عضو"),
+                    answer=esc(state["answer_text"]),
+                    prize=_econ_money(amount, user_id, en),
+                    balance=_econ_money(balance, user_id, en))]
+    if refusal:
+        # The answer was right, but the window or the cap held the prize back.
+        rows = [b6_text(user_id, "quiz_win", en=en,
+                        name=member_label(chat_id, user_id, "member" if en else "عضو"),
+                        answer=esc(state["answer_text"]),
+                        prize=_econ_money(0, user_id, en),
+                        balance=_econ_money(balance, user_id, en))]
+        rows += game_result_rows(user_id, en, amount=0, balance=balance,
+                                 refusal=refusal, game_key="quiz")
+    send_reply(message, ui_card(b6_text(user_id, "quiz", en=en), rows))
     return True
 
 
@@ -10857,7 +10920,7 @@ def _b6_handle(message, text_value):
     if not text_value or not message.from_user:
         return False
     en = user_language(message.from_user.id) == "en"
-    if feature_gate(message, "quizzes") and b6_command(text_value):
+    if b6_command(text_value) and feature_gate(message, "quizzes"):
         return True
     if _quiz_state_answer(message, text_value, en):
         return True
@@ -10928,12 +10991,12 @@ B7_COPY = {
         "◈ Upgrade ↤ ( تطوير سور · تطوير برج · تطوير جيش )\n"
         "◈ Raid ↤ ( هجوم as a reply )\n"
         "◈ Ranking ↤ ( الحكام )"),
-    "castle_usage": ("اكتب: بناء قلعة «اسم» — الرسوم {fee}.", "Send: بناء قلعة <name> — the fee is {fee}."),
+    "castle_usage": ("اكتب: بناء قلعة «اسم» ↢ الرسوم {fee}.", "Send: بناء قلعة <name> ↢ the fee is {fee}."),
     "castle_exists": ("عندك قلعة بالفعل: <b>{name}</b>.", "You already have a castle: <b>{name}</b>."),
-    "castle_missing": ("ما فيه قلعة باسمك — اكتب بناء قلعة «اسم».", "You have no castle — send بناء قلعة <name>."),
+    "castle_missing": ("ما فيه قلعة باسمك ↢ اكتب بناء قلعة «اسم».", "You have no castle ↢ send بناء قلعة <name>."),
     "castle_built": ("اتبنيت قلعة <b>{name}</b> بمستوى 1.", "Castle <b>{name}</b> was built at level 1."),
-    "castle_upgrade_usage": ("اكتب: تطوير سور — أو تطوير برج — أو تطوير جيش.",
-                             "Send: تطوير سور — or تطوير برج — or تطوير جيش."),
+    "castle_upgrade_usage": ("اكتب: تطوير سور ↢ أو تطوير برج ↢ أو تطوير جيش.",
+                             "Send: تطوير سور ↢ or تطوير برج ↢ or تطوير جيش."),
     "castle_upgrade_cost": ("تطوير {part} محتاج {cost} ورصيدك {balance}.",
                             "Upgrading the {part} costs {cost}; your balance is {balance}."),
     "castle_upgraded": ("✅ {part} صار <b>{level}</b>.", "✅ The {part} is now <b>{level}</b>."),
@@ -11220,9 +11283,15 @@ FEATURES = (
     ("word_replies", "ردود الكلمات", "Keyword replies"),
     ("marriage", "الزواج", "Marriage"),
     ("events", "الفعاليات", "Events"),
+    ("scheduled", "الرسائل المجدولة", "Scheduled messages"),
+    ("group_ai", "الذكاء الاصطناعي في المجموعة", "Group AI"),
 )
 FEATURE_LABELS = {key: (ar, en) for key, ar, en in FEATURES}
 FEATURE_SETTING = {key: "feature_" + key for key, _ar, _en in FEATURES}
+# Group AI is opt-in and reads the column the group AI trigger already reads, so
+# one switch moves both; it stays off until the owner turns it on.
+FEATURE_SETTING["group_ai"] = "group_ai_enabled"
+FEATURE_DEFAULTS = {"group_ai": 0}
 
 FEATURE_BY_ACTION = {
     "shop": "shop", "buy": "shop", "sell": "sell", "salary": "salary", "work": "salary",
@@ -11244,6 +11313,22 @@ FEATURE_BY_ACTION = {
     "summary": "summary", "trigger_add": "word_replies", "trigger_list": "word_replies",
     "trigger_delete": "word_replies", "marriage": "marriage", "marry": "marriage",
     "divorce": "marriage", "event": "events", "event_join": "events",
+    # Batch 2 keeps its own names for the same features, so the switch that
+    # closes a feature closes its commands here too.
+    "marriage_on": "marriage", "marriage_off": "marriage", "my_marriage": "marriage",
+    "wives": "marriage", "wife_card": "marriage", "khul": "marriage",
+    "top_married": "marriage", "clear_married": "marriage",
+    "vault_buy": "saving", "deposit": "saving", "withdraw": "saving",
+    "vault_show": "saving", "vault_delete": "saving", "stop_theft": "theft",
+    "event_on": "events", "event_off": "events", "event_start": "events",
+    "event_go": "events", "event_score": "events", "event_kick": "events",
+    "event_hide": "events", "event_show": "events", "event_board": "events",
+    "event_end": "events",
+    "sched_new": "scheduled", "sched_show": "scheduled", "sched_cancel": "scheduled",
+    "dice_join": "games", "dice_roll": "games", "dice_mute": "games",
+    "round_letter": "games", "round_emoji": "games", "round_song": "games",
+    "round_capital": "games", "round_proverb": "games",
+    "taqam": "games", "taqam_on": "games", "taqam_off": "games",
 }
 
 FEATURE_COPY = {
@@ -11252,7 +11337,7 @@ FEATURE_COPY = {
     "features_row_off": ("{label} ↤ ( مقفول )", "{label} ↤ ( closed )"),
     "features_owner": ("ميزات البوت بيتحكم فيها المالك.", "The bot's features are the owner's to control."),
     "feature_locked": ("🔒 {label} مقفول في المجموعة.", "🔒 {label} is closed in this group."),
-    "feature_opened": ("✅ {label} اتفتح.", "✅ {label} is open."),
+    "feature_opened": ("✅ {label} انفتح.", "✅ {label} is open."),
     "feature_closed": ("🔒 {label} انقفل.", "🔒 {label} is closed."),
     "feature_unknown": ("ما فيه ميزة بهذا الاسم. اكتب: الميزات", "There is no such feature. Send: الميزات"),
 }
@@ -11275,7 +11360,7 @@ def feature_enabled(chat_id, feature):
     if key is None:
         return True
     try:
-        return bool(int(setting(chat_id, key, 1)))
+        return bool(int(setting(chat_id, key, FEATURE_DEFAULTS.get(feature, 1))))
     except Exception:
         return True
 
@@ -11411,8 +11496,8 @@ B8_COPY = {
     "challenge_point": ("+{points} نقطة", "+{points} point"),
     "challenge_closed": ("خلص وقت التحدي.", "The challenge window is closed."),
     "challenge_empty": ("بنك الأسئلة فاضي، ما فيه سؤال اليوم.", "The question bank is empty, so no challenge today."),
-    "challenge_usage": ("اكتب: تحدي اليوم — للمشرفين. «تحدي تشغيل» و«تحدي ايقاف» و«تحدي الساعة <0-23>».",
-                        "Send: تحدي اليوم — for the administrators. «تحدي تشغيل», «تحدي ايقاف» and «تحدي الساعة <0-23>»."),
+    "challenge_usage": ("اكتب: تحدي اليوم ↢ للمشرفين. «تحدي تشغيل» و«تحدي ايقاف» و«تحدي الساعة <0-23>».",
+                        "Send: تحدي اليوم ↢ for the administrators. «تحدي تشغيل», «تحدي ايقاف» and «تحدي الساعة <0-23>»."),
     "challenge_admin": ("تحدي اليوم للمشرفين.", "The daily challenge is the administrators'."),
     "challenge_on": ("✅ تحدي اليوم تفعّل الساعة {hour}:00.", "✅ The daily challenge is on at {hour}:00."),
     "challenge_off": ("🔒 تحدي اليوم انقفل.", "🔒 The daily challenge is off."),
@@ -11485,7 +11570,8 @@ def challenge_post(chat_id, moment=None, en=False):
                                           [b8_text(0, "challenge_ask", en=en,
                                                    question=esc(row["question"]),
                                                    prize=_econ_money(CHALLENGE_PRIZE, 0, en),
-                                                   until=until)]))
+                                                   until=until)]),
+                         parse_mode="HTML")
     except Exception:
         logger.debug("Could not post the daily challenge in %s", chat_id, exc_info=True)
         return 0
@@ -11525,20 +11611,29 @@ def challenge_answer(message, text_value, en):
         with db() as conn:
             conn.execute("UPDATE b8_challenge SET winner_id=? WHERE chat_id=? AND day=? "
                          "AND winner_id IS NULL", (int(user_id), int(chat_id), row["day"]))
-        _econ_credit(chat_id, user_id, CHALLENGE_PRIZE)
-        log_action(chat_id, user_id, user_id, "تحدي اليوم", f"{row['day']} {CHALLENGE_PRIZE}")
+        amount, _balance, _refusal = award_game_prize(
+            chat_id, user_id, "challenge", amount=CHALLENGE_PRIZE,
+            daily_cap=CHALLENGE_PRIZE, window=0, en=en)
+        log_action(chat_id, user_id, user_id, "تحدي اليوم", f"{row['day']} {amount}")
         send_reply(message, ui_card(b8_text(user_id, "challenge_winner", en=en),
                                     [b8_text(user_id, "challenge_winner_row", en=en,
                                              name=member_label(chat_id, user_id,
                                                                "member" if en else "عضو"),
-                                             prize=_econ_money(CHALLENGE_PRIZE, user_id, en))]))
+                                             prize=_econ_money(amount, user_id, en))]))
         return True
     if answer != right:
         # Only a correct answer belongs to the challenge; ordinary chat is never
         # swallowed by it.
         return False
-    # After the winner, a correct answer before the deadline earns a point.
+    # After the winner, a correct answer before the deadline earns a point, once
+    # per member for the day: the same answer sent twice must not pay twice.
     with db() as conn:
+        already = conn.execute(
+            "SELECT 1 FROM mod_log WHERE chat_id=? AND target_id=? AND action=? "
+            "AND details LIKE ? LIMIT 1",
+            (int(chat_id), int(user_id), "تحدي اليوم", f"{row['day']}%")).fetchone()
+        if already:
+            return True
         conn.execute("INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) "
                      "VALUES(?,?,?,?)", (int(chat_id), int(user_id), _b5_join_stamp(), _b5_join_stamp()))
         conn.execute("INSERT OR IGNORE INTO community_members(chat_id,user_id,created_at,updated_at) "
@@ -11546,6 +11641,10 @@ def challenge_answer(message, text_value, en):
         conn.execute("UPDATE community_members SET points=points+?,updated_at=? "
                      "WHERE chat_id=? AND user_id=?",
                      (CHALLENGE_POINTS, _b5_join_stamp(), ACCOUNT_CHAT, int(user_id)))
+    log_action(chat_id, user_id, user_id, "تحدي اليوم", f"{row['day']} نقطة")
+    send_reply(message, ui_card(b8_text(user_id, "challenge", en=en),
+                                [b8_text(user_id, "challenge_point", en=en,
+                                         points=CHALLENGE_POINTS)]))
     return True
 
 
@@ -11626,6 +11725,8 @@ def _b8_handle(message, text_value):
     command = b8_command(text_value)
     if not command:
         return False
+    if feature_gate(message, "quizzes"):
+        return True
     action, rest = command
     try:
         if action == "keys":
@@ -11672,7 +11773,7 @@ B9_COPY = {
     "cup_row_forwards": ("المهاجمين ↤ ( {names} )", "Forwards ↤ ( {names} )"),
     "cup_row_defenders": ("المدافعين ↤ ( {names} )", "Defenders ↤ ( {names} )"),
     "cup_row_attack_note": ("قوة الهجوم = مجموع مهارة المهاجمين", "Attack strength = the forwards' skill"),
-    "cup_missing": ("ما فيه تشكيلة باسمك — اكتب: ضع تشكيله", "You have no lineup — send: ضع تشكيله"),
+    "cup_missing": ("ما فيه تشكيلة باسمك ↢ اكتب: ضع تشكيله", "You have no lineup ↢ send: ضع تشكيله"),
     "cup_deleted": ("✅ انمسحت تشكيلتك.", "✅ Your lineup was deleted."),
     "cup_join_low": ("قوة هجومك {value}، ولازم أكثر من {gate}. درّب هجومك أو ضم لاعبين أقوى.",
                      "Your attack is {value}; it must be above {gate}. Train or sign stronger players."),
@@ -11680,8 +11781,8 @@ B9_COPY = {
     "cup_join_none": ("ظبط تشكيلتك الأول: ضع تشكيله", "Set your lineup first: ضع تشكيله"),
     "cup_top_empty": ("ما فيه حد في الكأس إلى الحين.", "Nobody is in the cup yet."),
     "cup_top_row": ("{index}. {name} ↢ هجوم {value}", "{index}. {name} ↢ attack {value}"),
-    "cup_train_usage": ("اكتب: تمرين الهجوم — أو تمرين الدفاع. التكلفة {cost}.",
-                        "Send: تمرين الهجوم — or تمرين الدفاع. The cost is {cost}."),
+    "cup_train_usage": ("اكتب: تمرين الهجوم ↢ أو تمرين الدفاع. التكلفة {cost}.",
+                        "Send: تمرين الهجوم ↢ or تمرين الدفاع. The cost is {cost}."),
     "cup_train_done": ("✅ {part} صار {value}.", "✅ {part} is now {value}."),
     "cup_train_cooldown": ("⏳ انطر {wait} قبل تمرين جديد.", "⏳ Wait {wait} before another training."),
     "cup_train_money": ("التمرين بـ{cost} ورصيدك {balance}.", "Training costs {cost}; your balance is {balance}."),
@@ -11992,8 +12093,8 @@ AVATAR_MAX = 20
 
 B10_COPY = {
     "avatar": ("🖼️ افتارات الطقم", "🖼️ Pairing avatars"),
-    "avatar_usage": ("رد على صورة واكتب: اضف افتار — أو ابعت الصورة مع الأمر.",
-                     "Reply to a photo and send: اضف افتار — or send the photo with the command."),
+    "avatar_usage": ("رد على صورة واكتب: اضف افتار ↢ أو ابعت الصورة مع الأمر.",
+                     "Reply to a photo and send: اضف افتار ↢ or send the photo with the command."),
     "avatar_added": ("✅ الافتار اتضاف. عندكم {count} افتار.", "✅ Avatar added. You now have {count}."),
     "avatar_full": ("وصلتوا الحد ({maximum} افتار).", "You reached the limit ({maximum} avatars)."),
     "avatar_none": ("ما فيه افتارات محفوظة. اضيفوا واحدة: اضف افتار بالرد على صورة.",
@@ -12106,6 +12207,8 @@ def _b10_handle(message, text_value):
     command = b10_command(text_value)
     if not command:
         return False
+    if feature_gate(message, "games"):
+        return True
     action, rest = command
     try:
         if action == "avatar_add":
@@ -12183,14 +12286,14 @@ BATCH2_COPY = {
                           "Wait before marrying again. {wait} left."),
     "marriage_her_cooldown": ("{name} إلى الحين في فترة الانتظار بعد الطلاق. باقي {wait}.",
                               "{name} is still in the waiting period after a divorce. {wait} left."),
-    "marriage_slot_busy": ("عندك زوجة في المرتبة هذي بالفعل: {name}.\nتشوفها بـ: زوجتي {ordinal} — وتطلّقها بـ: طلاق {ordinal}.",
+    "marriage_slot_busy": ("عندك زوجة في المرتبة هذي بالفعل: {name}.\nتشوفها بـ: زوجتي {ordinal} ↢ وتطلّقها بـ: طلاق {ordinal}.",
                            "You already have a wife in that position: {name}.\nSee her with «زوجتي {ordinal}» and divorce her with «طلاق {ordinal}»."),
     "marriage_all_taken": ("عندك أربع زوجات، وهو أقصى عدد.",
                            "You already have four wives, which is the maximum."),
     "marriage_her_taken": ("{name} متجوزه بالفعل من {husband} في المجموعة هذي.",
                            "{name} is already married to {husband} in this group."),
-    "marriage_ok": ("💍 <b>تم الزواج</b>\n{husband} تزوج {wife} — {ordinal}\nالمهر: <b>{mahr}</b> اتحول لمحفظتها.\nرصيده الآن: <b>{balance}</b>",
-                    "💍 <b>Married</b>\n{husband} married {wife} — {ordinal}\nMahr: <b>{mahr}</b>, paid into her wallet\nHis balance now: <b>{balance}</b>"),
+    "marriage_ok": ("💍 <b>تم الزواج</b>\n{husband} تزوج {wife} ↢ {ordinal}\nالمهر: <b>{mahr}</b> اتحول لمحفظتها.\nرصيده الآن: <b>{balance}</b>",
+                    "💍 <b>Married</b>\n{husband} married {wife} ↢ {ordinal}\nMahr: <b>{mahr}</b>, paid into her wallet\nHis balance now: <b>{balance}</b>"),
     "divorce_empty": ("ما فيه زوجة في المرتبة هذي.",
                       "There is no wife in that position."),
     "divorce_ok": ("💔 <b>طلاق</b>\n{husband} طلّق {wife}.\nالمهر فضل معاها: <b>{mahr}</b>\nباقي على الجواز الجاي: {wait}.",
@@ -12225,17 +12328,17 @@ BATCH2_COPY = {
                          "🗑️ <b>Marriage data cleared</b>\nMarriages removed: {count}\nNo mahr was refunded."),
     "clear_married_empty": ("ما فيه بيانات زواج أمسحها.", "There is no marriage data to clear."),
     # ── vault ──
-    "vault_usage_buy": ("اكتب: شراء خزنه «كود» — الكود {minimum} حروف على الأقل، وسعره {price}.",
-                        'Type "شراء خزنه <code>" — the code is at least {minimum} characters and the vault costs {price}.'),
+    "vault_usage_buy": ("اكتب: شراء خزنه «كود» ↢ الكود {minimum} حروف على الأقل، وسعره {price}.",
+                        'Type "شراء خزنه <code>" ↢ the code is at least {minimum} characters and the vault costs {price}.'),
     "vault_exists": ("عندك خزنه بالفعل. اكتب خزنتي تشوفها.",
                      'You already have a vault. Send "خزنتي" to see it.'),
     "vault_no_money": ("سعر الخزنه {price} ورصيدك {balance}.", "The vault costs {price} and your balance is {balance}."),
-    "vault_bought": ("🔐 <b>خزنتك جاهزة</b>\nالسعر: {price}\nرصيدك الآن: <b>{balance}</b>\nايدع فيها بـ: ايداع «المبلغ»\nوالكود يفضل سر بينك وبين البوت — بيوقف السرقة.",
+    "vault_bought": ("🔐 <b>خزنتك جاهزة</b>\nالسعر: {price}\nرصيدك الآن: <b>{balance}</b>\nايدع فيها بـ: ايداع «المبلغ»\nوالكود يفضل سر بينك وبين البوت ↢ بيوقف السرقة.",
                      "🔐 <b>Your vault is ready</b>\nPrice: {price}\nYour balance now: <b>{balance}</b>\nDeposit with «ايداع <amount>»\nThe code stays secret and stops a theft."),
     "vault_missing": ("ما فيه خزنه باسمك. اكتب: شراء خزنه «كود»",
                       'You have no vault. Type "شراء خزنه <code>".'),
-    "vault_deposit_usage": ("اكتب: ايداع «المبلغ» — الحد الأدنى {minimum}.",
-                            'Type "ايداع <amount>" — the minimum is {minimum}.'),
+    "vault_deposit_usage": ("اكتب: ايداع «المبلغ» ↢ الحد الأدنى {minimum}.",
+                            'Type "ايداع <amount>" ↢ the minimum is {minimum}.'),
     "vault_deposit_min": ("أقل إيداع {minimum}.", "The smallest deposit is {minimum}."),
     "vault_deposit_no_money": ("رصيدك {balance} ما كفاية للإيداع هذا.",
                                "Your balance of {balance} is not enough for that deposit."),
@@ -12266,23 +12369,23 @@ BATCH2_COPY.update({
                        "Wait before another theft attempt. {wait} left."),
     "theft_pending": ("في محاولة سرقة شغالة على خزنة {name} الحين. انطر نتيجتها.",
                       "A theft on {name}'s vault is already running. Wait for its result."),
-    "theft_started": ("🚨 <b>محاولة سرقة</b>\n{thief} يحاول ياخد <b>{percent}%</b> من خزنة {owner} — يعني <b>{amount}</b>.\n"
+    "theft_started": ("🚨 <b>محاولة سرقة</b>\n{thief} يحاول ياخد <b>{percent}%</b> من خزنة {owner} ↢ يعني <b>{amount}</b>.\n"
                       "{owner} معاك {window} توقفها: اكتب ايقاف السرقة «كود الخزنه».\nولو سكت، الفلوس تتحول للسارق.",
-                      "🚨 <b>A theft started</b>\n{thief} is trying to take <b>{percent}%</b> of {owner}'s vault — <b>{amount}</b>.\n"
+                      "🚨 <b>A theft started</b>\n{thief} is trying to take <b>{percent}%</b> of {owner}'s vault ↢ <b>{amount}</b>.\n"
                       "{owner} has {window} to stop it: send «ايقاف السرقة <vault code>».\nIf not, the money moves to the thief."),
-    "theft_warning": ("🚨 <b>حد بيحاول يسرق خزنتك</b>\n{thief} يحاول ياخد <b>{percent}%</b> من خزنتك في مجموعة «{chat}» — يعني <b>{amount}</b>.\n"
+    "theft_warning": ("🚨 <b>حد بيحاول يسرق خزنتك</b>\n{thief} يحاول ياخد <b>{percent}%</b> من خزنتك في مجموعة «{chat}» ↢ يعني <b>{amount}</b>.\n"
                       "معاك {window} توقفها: اكتب في المجموعة: ايقاف السرقة «كود الخزنه».",
-                      "🚨 <b>Someone is robbing your vault</b>\n{thief} is trying to take <b>{percent}%</b> of your vault in «{chat}» — <b>{amount}</b>.\n"
+                      "🚨 <b>Someone is robbing your vault</b>\n{thief} is trying to take <b>{percent}%</b> of your vault in «{chat}» ↢ <b>{amount}</b>.\n"
                       "You have {window} to stop it: send «ايقاف السرقة <vault code>» in the group."),
     "theft_stop_usage": ("اكتب: ايقاف السرقة «كود الخزنه».", 'Type "ايقاف السرقة <vault code>".'),
-    "theft_stop_wrong": ("الكود غلط. جرب مرة ثانية — الوقت باقي {wait}.",
-                         "That code is wrong. Try again — {wait} left."),
+    "theft_stop_wrong": ("الكود غلط. جرب مرة ثانية ↢ الوقت باقي {wait}.",
+                         "That code is wrong. Try again ↢ {wait} left."),
     "theft_stopped": ("🛡️ <b>السرقة اتوقفت</b>\n{owner} وقف محاولة {thief}.\nالخزنة زي ما هي: <b>{amount}</b>.",
                       "🛡️ <b>The theft was stopped</b>\n{owner} stopped {thief}.\nThe vault is untouched: <b>{amount}</b>."),
     "theft_done": ("💸 <b>السرقة نجحت</b>\n{thief} خذ <b>{amount}</b> من خزنة {owner}.\nالخزنة فضل فيها: <b>{left}</b>",
                    "💸 <b>The theft worked</b>\n{thief} took <b>{amount}</b> from {owner}'s vault.\nThe vault is left with: <b>{left}</b>"),
-    "theft_gone": ("⌛ محاولة السرقة على خزنة {owner} خلصت من غير فلوس — الخزنة فضيت.",
-                   "⌛ The theft on {owner}'s vault ended with nothing — the vault was empty."),
+    "theft_gone": ("⌛ محاولة السرقة على خزنة {owner} خلصت من غير فلوس ↢ الخزنة فضيت.",
+                   "⌛ The theft on {owner}'s vault ended with nothing ↢ the vault was empty."),
     # ── event scoring ──
     "event_on_ok": ("📊 <b>فتحت حساب الفعاليه</b>\nابدأ فعالية بـ: فعاليه",
                     "📊 <b>Event scoring is open</b>\nStart an event with: فعاليه"),
@@ -12337,7 +12440,7 @@ BATCH2_COPY.update({
                        "🗓️ <b>A scheduled message</b>\nSend the message text in one message.\nThe (text)[url] form becomes a link.\nTo cancel: الغاء"),
     "sched_text_long": ("الرسالة طويلة. خليها {maximum} حرف أو أقل.",
                         "That message is too long. Keep it to {maximum} characters or fewer."),
-    "sched_ask_time": ("🕒 <b>امتى تتبعت؟</b>\nاكتب الوقت: بعد 10 دقايق · بعد ساعه · 20:30 · الساعة 8 مساء\nللإلغاء: الغاء",
+    "sched_ask_time": ("🕒 <b>متى تنرسل؟</b>\nاكتب الوقت: بعد 10 دقايق · بعد ساعه · 20:30 · الساعة 8 مساء\nللإلغاء: الغاء",
                        "🕒 <b>When should it go out?</b>\nSend the time: بعد 10 دقايق · بعد ساعه · 20:30 · الساعة 8 مساء\nTo cancel: الغاء"),
     "sched_time_bad": ("ما فهمت الوقت. جرّب: بعد 10 دقايق · بعد ساعتين · 20:30 · الساعة 8 مساء",
                        "I did not catch that time. Try: بعد 10 دقايق · بعد ساعتين · 20:30 · الساعة 8 مساء"),
@@ -12379,8 +12482,8 @@ BATCH2_COPY.update({
     "proverb_title": ("📜 الأمثال", "📜 Proverbs"),
     "proverb_ask": ("كمّل المثل: <b>{start}</b>", "Finish the proverb: <b>{start}</b>"),
     "dice_title": ("🎲 النرد", "🎲 Dice"),
-    "dice_lobby": ("اللاعبين: <b>{count}/{maximum}</b> — {names}\nللدخول: نرد · للرمي: ارمي\nأول واحد يرمي 6 بيختار مين يكتمه.",
-                   "Players: <b>{count}/{maximum}</b> — {names}\nTo join: نرد · to roll: ارمي\nFirst to roll a 6 picks someone to mute."),
+    "dice_lobby": ("اللاعبين: <b>{count}/{maximum}</b> ↢ {names}\nللدخول: نرد · للرمي: ارمي\nأول واحد يرمي 6 بيختار مين يكتمه.",
+                   "Players: <b>{count}/{maximum}</b> ↢ {names}\nTo join: نرد · to roll: ارمي\nFirst to roll a 6 picks someone to mute."),
     "dice_joined": ("{player} دخل. اللاعبين: <b>{count}/{maximum}</b>",
                     "{player} joined. Players: <b>{count}/{maximum}</b>"),
     "dice_full": ("اللعبة كاملة بأربع لاعبين. استنوا الجولة الجاية.",
@@ -12390,8 +12493,8 @@ BATCH2_COPY.update({
     "dice_not_in": ("انت ما من اللاعبين. ادخل بـ: نرد", "You are not one of the players. Join with: نرد"),
     "dice_rolled": ("{player} رمى {value}.\n{state}", "{player} rolled {value}.\n{state}"),
     "dice_wait_others": ("ناطر الباقي: {names}.", "Waiting for: {names}."),
-    "dice_new_round": ("ما فيه ستة في الجولة هذي. جولة جديدة — ارمي مرة ثانية.",
-                       "No six this round. New round — roll again."),
+    "dice_new_round": ("ما فيه ستة في الجولة هذي. جولة جديدة ↢ ارمي مرة ثانية.",
+                       "No six this round. New round ↢ roll again."),
     "dice_win": ("🎯 <b>{player} رمى 6</b>\nاختار مين تكتمه: رد على رسالته واكتب كتم، أو اكتب كتم @اسمه.\nمعاك {wait}.",
                  "🎯 <b>{player} rolled a 6</b>\nPick who to mute: reply to their message with كتم, or send كتم @username.\nYou have {wait}."),
     "dice_mute_usage": ("اختار العضو: رد على رسالته واكتب كتم، أو اكتب كتم @اسمه.",
@@ -12946,7 +13049,7 @@ def _marriage_top(message, en):
         try:
             when = datetime.fromisoformat(str(row["first_at"])).astimezone(ZoneInfo(B2_ZONE)).strftime("%Y-%m-%d")
         except Exception:
-            when = "—"
+            when = "·"
         lines.append(_b2_text(user_id, "top_married_row", en=en, index=index,
                               name=_b2_member(chat_id, row["husband_id"]), date=when))
     send_reply(message, ui_card(_b2_text(user_id, "top_married_title", en=en), lines,
@@ -13945,7 +14048,7 @@ def _b2_round_timeout(chat_id, round_state):
     try:
         bot.send_message(chat_id, _b2_text(
             0, "game_timeout", answer=esc(round_state["answer"]), command=round_state["command"]),
-            disable_web_page_preview=True)
+            parse_mode="HTML", disable_web_page_preview=True)
     except Exception:
         logger.debug("Could not report an expired round in %s", chat_id, exc_info=True)
 
@@ -14352,9 +14455,9 @@ def _batch2_command(text_value):
 
 
 def _batch2_run(message, action, rest, en):
-    if feature_gate(message, FEATURE_BY_ACTION.get(action)):
-        return
     """Dispatch one command. Returns False only when the text was ordinary chat."""
+    if feature_gate(message, FEATURE_BY_ACTION.get(action)):
+        return True
     if action == "marriage_on":
         _marriage_toggle(message, True, en)
     elif action == "marriage_off":
@@ -14531,8 +14634,8 @@ CONTROL_COPY = {
     "sub_removed": ("🔓 الاشتراك الإجباري انشال.", "🔓 Forced subscription is off."),
     "sub_none": ("ما فيه اشتراك إجباري مفعّل في المجموعة هذي.", "No forced subscription is set in this group."),
     "sub_status": ("🔒 <b>الاشتراك الإجباري</b>\nالقناة: {channel}", "🔒 <b>Forced subscription</b>\nChannel: {channel}"),
-    "sub_usage": ("اكتب: اضف اشتراك @اسم_القناة — أو رد على رسالة من القناة واكتب اضف اشتراك.",
-                  'Type "اضف اشتراك @channel" — or reply to a channel post with "اضف اشتراك".'),
+    "sub_usage": ("اكتب: اضف اشتراك @اسم_القناة ↢ أو رد على رسالة من القناة واكتب اضف اشتراك.",
+                  'Type "اضف اشتراك @channel" ↢ or reply to a channel post with "اضف اشتراك".'),
     "sub_no_channel": ("ما لقيت القناة هذي. تأكد من اليوزر، ولازم أكون مشرف فيها.",
                        "I could not find that channel. Check the username; I must be an administrator there."),
     "sub_bot_not_admin": ("ما ينفع: لازم أكون مشرفة في القناة الأول، وبعدها أضيف الاشتراك.",
@@ -14555,11 +14658,11 @@ CONTROL_COPY = {
                   "✅ <b>The question is closed</b>\nReplies: <b>{count}</b>."),
     "ask_none": ("ما فيه سؤال مفتوح أبدًا.", "There is no open question."),
     # per-member blocked words
-    "word_usage": ("رد على رسالة العضو واكتب: منعه كلمة — وتقدر تحط أكتر من كلمة.",
-                   'Reply to the member and type "منعه word" — more than one word is fine.'),
+    "word_usage": ("رد على رسالة العضو واكتب: منعه كلمة ↢ وتقدر تحط أكتر من كلمة.",
+                   'Reply to the member and type "منعه word" ↢ more than one word is fine.'),
     "word_added": ("✅ اتضافت <b>{count}</b> كلمة لقائمة {name}.\n{words}",
                    "✅ <b>{count}</b> words were added to {name}'s list.\n{words}"),
-    "word_removed": ("✅ اتشالت <b>{count}</b> كلمة من قائمة {name}.",
+    "word_removed": ("✅ انشالت <b>{count}</b> كلمة من قائمة {name}.",
                      "✅ <b>{count}</b> words were removed from {name}'s list."),
     "word_none_left": ("قائمة {name} فاضية الحين.", "{name}'s list is empty now."),
     "word_list": ("🚫 <b>ممنوعات {name}</b>\n{words}",
@@ -14570,8 +14673,8 @@ CONTROL_COPY = {
                          "🗑️ Cleared every blocked-word entry in the group ({count})."),
     "word_hit": ("🚫 الكلمة هذي ممنوعة عليك هنا: {word}", "🚫 That word is blocked for you here: {word}"),
     # channels
-    "channel_usage": ("رد على رسالة من القناة، أو اكتب: حظر القناة @اسمها — أو كتم القناة @اسمها.",
-                      'Reply to a channel post, or type "حظر القناة @name" — or "كتم القناة @name".'),
+    "channel_usage": ("رد على رسالة من القناة، أو اكتب: حظر القناة @اسمها ↢ أو كتم القناة @اسمها.",
+                      'Reply to a channel post, or type "حظر القناة @name" ↢ or "كتم القناة @name".'),
     "channel_no_channel": ("ما لقيت القناة هذي. تأكد من اليوزر، أو رد على رسالة منها.",
                            "I could not find that channel. Check the username, or reply to one of its posts."),
     "channel_banned": ("🚫 القناة <b>{name}</b> انحظرت، ورسايلها تنحذف.",
@@ -14588,14 +14691,14 @@ CONTROL_COPY = {
                          "🔒 <b>All channels are banned now</b>\nEvery channel post is removed and the channel is banned."),
     "channel_lock_mute": ("🔒 <b>قفل القنوات بالكتم اتفعّل</b>\nأي رسالة من قناة تنحذف والقناة تنكتم.",
                           "🔒 <b>All channels are muted now</b>\nEvery channel post is removed and the channel is muted."),
-    "channel_lock_off": ("🔓 قفل القنوات اتفتح.", "🔓 The channel lock is off."),
-    "channel_lock_usage": ("اكتب: قفل القنوات بالحظر — أو قفل القنوات بالكتم — أو فتح قفل القنوات.",
+    "channel_lock_off": ("🔓 قفل القنوات انفتح.", "🔓 The channel lock is off."),
+    "channel_lock_usage": ("اكتب: قفل القنوات بالحظر ↢ أو قفل القنوات بالكتم ↢ أو فتح قفل القنوات.",
                            'Type "قفل القنوات بالحظر", "قفل القنوات بالكتم", or "فتح قفل القنوات".'),
     "channel_locked_notice": ("🚫 القنوات ممنوعة في المجموعة هذي.", "🚫 Channels are not allowed in this group."),
     # command locks
-    "lock_usage": ("اكتب: قفل امر «الأمر» [الرتبة] — مثال: قفل امر طقس مشرف.\n"
+    "lock_usage": ("اكتب: قفل امر «الأمر» [الرتبة] ↢ مثال: قفل امر طقس مشرف.\n"
                    "الرتبات: عضو · مساعد · مشرف · مدير · سودو · مؤسس · مالك.",
-                   'Type "قفل امر <command> [rank]" — example: قفل امر طقس مشرف.\n'
+                   'Type "قفل امر <command> [rank]" ↢ example: قفل امر طقس مشرف.\n'
                    "Ranks: member · helper · moderator · admin · sudo · cofounder · owner."),
     "lock_saved": ("🔒 الأمر <b>{command}</b> مقفول على رتبة <b>{role}</b> وفوق.",
                    "🔒 <b>{command}</b> now needs <b>{role}</b> or higher."),
@@ -14612,9 +14715,9 @@ CONTROL_COPY = {
     # member ids
     "ids_off": ("🔒 <b>إيدي الأعضاء انقفل</b>\nالأمر صار للمشرفين وفوق.",
                 "🔒 <b>Member ids are locked</b>\nThe command now needs an administrator or above."),
-    "ids_on": ("🔓 إيدي الأعضاء اتفتح للكل.", "🔓 Member ids are open to everyone again."),
-    "ids_usage": ("اكتب: ايدي — أو ايدي 2 تجيب الأفتار المرة ثانية. ورد على رسالة العضو تجيب إيديه.",
-                  'Type "ايدي" — or "ايدي 2" for the second avatar. Reply to a member to get theirs.'),
+    "ids_on": ("🔓 إيدي الأعضاء انفتح للكل.", "🔓 Member ids are open to everyone again."),
+    "ids_usage": ("اكتب: ايدي ↢ أو ايدي 2 تجيب الأفتار المرة ثانية. ورد على رسالة العضو تجيب إيديه.",
+                  'Type "ايدي" ↢ or "ايدي 2" for the second avatar. Reply to a member to get theirs.'),
     "ids_locked_member": ("عرض إيدي الأعضاء مقفول، والأمر هذا للمشرفين وفوق.",
                           "Member ids are locked; that command needs an administrator or above."),
     "ids_card_title": ("🆔 الإيدي", "🆔 Identifiers"),
@@ -14635,14 +14738,14 @@ CONTROL_COPY = {
                     "✅ The report was sent. Thanks for helping keep the group tidy."),
     "report_alert_title": ("🚨 بلاغ جديد", "🚩 New report"),
     "report_alert_row_member": ("العضو: <b>{name}</b> ↢ <code>{account_id}</code>",
-                                "Member: <b>{name}</b> — <code>{account_id}</code>"),
+                                "Member: <b>{name}</b> ↢ <code>{account_id}</code>"),
     "report_alert_row_reporter": ("المُبلّغ: {name}", "Reported by: {name}"),
     "report_alert_row_count": ("بلاغات اليوم على العضو: <b>{count}/{threshold}</b>",
                                "Reports against this member today: <b>{count}/{threshold}</b>"),
-    "report_alert_actions": ("للتنفيذ: /mute {account_id} — أو /restrict {account_id} (كتم) — أو /ban {account_id}.",
-                             "To act: /mute {account_id} — or /restrict {account_id} — or /ban {account_id}."),
-    "report_threshold_usage": ("اكتب: ضع البلاغات «رقم» — من 1 لـ 20.",
-                               'Type "ضع البلاغات <number>" — from 1 to 20.'),
+    "report_alert_actions": ("للتنفيذ: /mute {account_id} ↢ أو /restrict {account_id} (كتم) ↢ أو /ban {account_id}.",
+                             "To act: /mute {account_id} ↢ or /restrict {account_id} ↢ or /ban {account_id}."),
+    "report_threshold_usage": ("اكتب: ضع البلاغات «رقم» ↢ من 1 لـ 20.",
+                               'Type "ضع البلاغات <number>" ↢ from 1 to 20.'),
     "report_threshold_set": ("✅ حد البلاغات صار <b>{threshold}</b> بلاغ على العضو في اليوم.",
                              "✅ The threshold is now <b>{threshold}</b> reports against a member per day."),
 }
@@ -14881,7 +14984,8 @@ def _ask_command(message, action, rest, en):
         sent = bot.send_message(
             chat_id,
             "📣 <b>" + esc(text[:3500]) + "</b>\n"
-            + _ctl_text(user_id, "ask_started", en=en))
+            + _ctl_text(user_id, "ask_started", en=en),
+            parse_mode="HTML")
     except Exception:
         logger.exception("Could not post the owner prompt in %s", chat_id)
         send_reply(message, _ctl_text(user_id, "error", en=en))
@@ -15668,11 +15772,12 @@ def group_stats(message):
         actions = conn.execute("SELECT COUNT(*) AS n FROM mod_log WHERE chat_id=?", (message.chat.id,)).fetchone()["n"]
         warns = conn.execute("SELECT COALESCE(SUM(count),0) AS n FROM warnings WHERE chat_id=?", (message.chat.id,)).fetchone()["n"]
         filters = conn.execute("SELECT COUNT(*) AS n FROM filters WHERE chat_id=?", (message.chat.id,)).fetchone()["n"]
-    send_reply(message, "<b>📊 إحصائيات المجموعة</b>\n"
-        f"عمليات مسجلة: <b>{actions}</b>\n"
-        f"إنذارات حالية: <b>{warns}</b>\n"
-        f"كلمات محظورة: <b>{filters}</b>\n"
-        "عدد الأعضاء غير متاح عبر تعداد شامل من Telegram Bot API.")
+    send_reply(message, ui_card("📊 إحصائيات المجموعة", [
+        f"العمليات المسجلة ↢ <b>{actions}</b>",
+        f"الإنذارات الحالية ↢ <b>{warns}</b>",
+        f"الكلمات المحظورة ↢ <b>{filters}</b>",
+        "عدد الأعضاء ↢ ما تتوفر عدته من تيليجرام",
+    ]))
 
 
 @bot.message_handler(commands=["setwelcome", "setgoodbye"])
@@ -16092,19 +16197,19 @@ BATCH4_COPY = {
     # ── the media lock over every type ──
     "media_lock_on": ("🔒 <b>قفل الوسائط تفعّل</b>\nمن الحين ما فيه عضو يقدر يبعت أي نوع وسائط: صور، فيديو، ملفات، صوتيات، ملصقات أو صور متحركة.\nللفتح: فتح الوسائط",
                       "🔒 <b>Every media type is locked</b>\nNo member can send photos, video, files, audio, stickers or animations.\nTo open: فتح الوسائط"),
-    "media_lock_off": ("🔓 <b>قفل الوسائط اتفتح</b>\nالأعضاء قدروا يبعتوا الوسائط مرة ثانية. أقفال الأنواع المفردة زي ما هي.",
+    "media_lock_off": ("🔓 <b>قفل الوسائط انفتح</b>\nالأعضاء قدروا يبعتوا الوسائط مرة ثانية. أقفال الأنواع المفردة زي ما هي.",
                        "🔓 <b>The media lock is open</b>\nMembers can send media again. The single-type locks stay as they are."),
-    "media_lock_show": ("🔒 قفل الوسائط بجميع أنواعها: <b>{state}</b>\nللتشغيل: قفل الوسائط بجميع انواعها — للإيقاف: فتح الوسائط",
-                        "🔒 Every media type locked: <b>{state}</b>\nOn: قفل الوسائط بجميع انواعها — off: فتح الوسائط"),
+    "media_lock_show": ("🔒 قفل الوسائط بجميع أنواعها: <b>{state}</b>\nللتشغيل: قفل الوسائط بجميع انواعها ↢ للإيقاف: فتح الوسائط",
+                        "🔒 Every media type locked: <b>{state}</b>\nOn: قفل الوسائط بجميع انواعها ↢ off: فتح الوسائط"),
     "media_lock_reason": ("الوسائط مقفولة بالكامل", "All media is locked"),
     # ── صورتي and البايو ──
     "photo_lock_on": ("🔒 <b>قفل صورتي تفعّل</b>\nمن الحين مالك المجموعة والأساسي بس هما اللي يقدروا يستخدموا صورتي.",
                       "🔒 <b>The photo lock is on</b>\nOnly the group owner and the backup owner may use صورتي now."),
-    "photo_lock_off": ("🔓 قفل صورتي اتفتح. أي عضو يقدر يشوف صورته.",
+    "photo_lock_off": ("🔓 قفل صورتي انفتح. أي عضو يقدر يشوف صورته.",
                        "🔓 The photo lock is open. Any member may see a profile photo."),
     "bio_lock_on": ("🔒 <b>قفل البايو تفعّل</b>\nمن الحين مالك المجموعة والأساسي بس هما اللي يقدروا يستخدموا البايو.",
                     "🔒 <b>The bio lock is on</b>\nOnly the group owner and the backup owner may use البايو now."),
-    "bio_lock_off": ("🔓 قفل البايو اتفتح. أي عضو يقدر يشوف بطاقة عضوه.",
+    "bio_lock_off": ("🔓 قفل البايو انفتح. أي عضو يقدر يشوف بطاقة عضوه.",
                      "🔓 The bio lock is open. Any member may read a member card."),
     "photo_locked": ("🔒 صورتي مقفولة، ومالك المجموعة بس اللي يقدر يستخدمها.",
                      "🔒 صورتي is locked; only the group owner may use it."),
@@ -16124,10 +16229,10 @@ BATCH4_COPY = {
     # ── the inline lock ──
     "inline_lock_on": ("🔒 <b>قفل الانلاين للكل تفعّل</b>\nمن الحين مالك المجموعة بس هو اللي يقدر يستخدم نتايج الانلاين حقت جود.",
                        "🔒 <b>Inline is locked for everyone</b>\nOnly the group owner may use Joud's inline results now."),
-    "inline_lock_off": ("🔓 قفل الانلاين للكل اتفتح. الأعضاء قدروا يستخدموا نتايج الانلاين.",
+    "inline_lock_off": ("🔓 قفل الانلاين للكل انفتح. الأعضاء قدروا يستخدموا نتايج الانلاين.",
                         "🔓 The inline lock is open. Members may use the inline results again."),
-    "inline_lock_show": ("🔒 قفل الانلاين للكل: <b>{state}</b>\nللتشغيل: قفل الانلاين للكل — للإيقاف: فتح الانلاين للكل",
-                         "🔒 Inline locked for everyone: <b>{state}</b>\nOn: قفل الانلاين للكل — off: فتح الانلاين للكل"),
+    "inline_lock_show": ("🔒 قفل الانلاين للكل: <b>{state}</b>\nللتشغيل: قفل الانلاين للكل ↢ للإيقاف: فتح الانلاين للكل",
+                         "🔒 Inline locked for everyone: <b>{state}</b>\nOn: قفل الانلاين للكل ↢ off: فتح الانلاين للكل"),
     "inline_blocked": ("🔒 نتايج الانلاين مقفولة، ومالك المجموعة بس اللي يقدر يستخدمها.",
                        "🔒 Inline results are locked; only the group owner may use them."),
     # ── the reveal switch ──
@@ -16135,18 +16240,18 @@ BATCH4_COPY = {
                       "🔎 <b>Reveal is off</b>\nOnly the group administrators may use كشف الرد and كشف الامر now."),
     "reveal_on_ok": ("🔎 <b>الكشف تفعّل</b>\nمشرفي المجموعة وأعلى رتبةً رجعوا يقدروا يستخدموا كشف الرد وكشف الامر.",
                      "🔎 <b>Reveal is on</b>\nModerators and above may use كشف الرد and كشف الامر again."),
-    "reveal_show": ("🔎 الكشف: <b>{state}</b>\nللتعطيل: تعطيل الكشف — للتفعيل: تفعيل الكشف",
-                    "🔎 Reveal: <b>{state}</b>\nOff: تعطيل الكشف — on: تفعيل الكشف"),
+    "reveal_show": ("🔎 الكشف: <b>{state}</b>\nللتعطيل: تعطيل الكشف ↢ للتفعيل: تفعيل الكشف",
+                    "🔎 Reveal: <b>{state}</b>\nOff: تعطيل الكشف ↢ on: تفعيل الكشف"),
     # ── the edit lock ──
     "edit_lock_on": ("🔒 <b>قفل التعديل اتفعّل</b>\nتعديل الرسائل النصية مسموح، وتعديل وسائط البوت ممنوع: الرسالة تنحذف، والعضو ياخذ إنذار، وبيوصلك إشعار قصير.",
                      "🔒 <b>The edit lock is on</b>\nEditing text messages stays allowed; editing media is refused: the message is removed, the member takes one warning, and you get one short notice."),
     "edit_lock_off": ("🔓 قفل التعديل انقفل. تعديل الوسائط مسموح مرة ثانية.",
                       "🔓 The edit lock is off. Editing media is allowed again."),
-    "edit_lock_show": ("🔒 قفل التعديل: <b>{state}</b>\nللتشغيل: قفل التعديل — للإيقاف: فتح التعديل",
-                       "🔒 Edit lock: <b>{state}</b>\nOn: قفل التعديل — off: فتح التعديل"),
-    "edit_member_warn": ("⚠️ <b>{name}</b> تعديل الوسائط ممنوع في المجموعة هذي، والرسالة اتشالت. الإنذارات: <b>{count}/{limit}</b>",
+    "edit_lock_show": ("🔒 قفل التعديل: <b>{state}</b>\nللتشغيل: قفل التعديل ↢ للإيقاف: فتح التعديل",
+                       "🔒 Edit lock: <b>{state}</b>\nOn: قفل التعديل ↢ off: فتح التعديل"),
+    "edit_member_warn": ("⚠️ <b>{name}</b> تعديل الوسائط ممنوع في المجموعة هذي، والرسالة انشالت. الإنذارات: <b>{count}/{limit}</b>",
                          "⚠️ <b>{name}</b> editing media is not allowed in this group, and the message was removed. Warnings: <b>{count}/{limit}</b>"),
-    "edit_owner_notice": ("🔒 {name} عدّل وسائط في المجموعة، والرسالة اتشالت.",
+    "edit_owner_notice": ("🔒 {name} عدّل وسائط في المجموعة، والرسالة انشالت.",
                           "🔒 {name} edited media in the group; the message was removed."),
     # ── the auto-clean timer ──
     "clean_set": ("🧹 <b>وقت التنظيف اتضبط</b>\nبينمسح أي وسائط في المجموعة بعد <b>{minutes}</b> من إرسالها.\nللإيقاف: ضع وقت التنظيف 0",
@@ -16157,8 +16262,8 @@ BATCH4_COPY = {
                    "🧹 Clean timer: <b>{minutes}</b>\nExempt members: <b>{count}</b>"),
     "clean_range": ("المدة من {minimum} لـ {maximum} دقيقة. اكتب: ضع وقت التنظيف 5",
                     "The timer runs from {minimum} to {maximum} minutes. Type: ضع وقت التنظيف 5"),
-    "clean_usage": ("اكتب: ضع وقت التنظيف «الدقايق» — من 1 لـ 15 دقيقة، و0 يقفله.",
-                    "Type: ضع وقت التنظيف <minutes> — 1 to 15, and 0 turns it off."),
+    "clean_usage": ("اكتب: ضع وقت التنظيف «الدقايق» ↢ من 1 لـ 15 دقيقة، و0 يقفله.",
+                    "Type: ضع وقت التنظيف <minutes> ↢ 1 to 15, and 0 turns it off."),
     "clean_note": ("🧹 الرسالة هذي تنحذف بعد {minutes}.", "🧹 This media will be removed in {minutes}."),
     "exempt_added": ("✅ <b>{name}</b> صار مستثنى من التنظيف. المستثنون: <b>{count}</b>",
                      "✅ <b>{name}</b> is exempt from the cleaner. Exempt members: <b>{count}</b>"),
@@ -16170,16 +16275,16 @@ BATCH4_COPY = {
     "exempt_empty": ("ما فيه أعضاء مستثنين من التنظيف.", "No member is exempt from the cleaner."),
     "exempt_title": ("✅ المستثنون من التنظيف", "🧹 Exempt from the cleaner"),
     "exempt_row": ("{index}. {name} ↢ <code>{account_id}</code>",
-                   "{index}. {name} — <code>{account_id}</code>"),
+                   "{index}. {name} ↢ <code>{account_id}</code>"),
     "exempt_cleared": ("🧹 استثناءات التنظيف اتسمحت كلها ({count}).",
                        "🧹 Every cleaner exemption was cleared ({count})."),
     # ── the bot-media lock ──
     "bot_media_on": ("🔒 <b>قفل وسائط البوت تفعّل</b>\nجود ما تنبعت صور ولا وسائط في المجموعة، وألعابها بعد. أمر ايدي شغال، وبيوصل من غير صورة.",
                      "🔒 <b>The bot-media lock is on</b>\nJoud will not post photos or media in this group, its games included. The id command still works, without a photo."),
-    "bot_media_off": ("🔓 قفل وسائط البوت اتفتح. جود تنبعت وسائطها مرة ثانية.",
+    "bot_media_off": ("🔓 قفل وسائط البوت انفتح. جود ترسل وسائطها مرة ثانية.",
                       "🔓 The bot-media lock is open. Joud posts her media again."),
-    "bot_media_show": ("🔒 قفل وسائط البوت: <b>{state}</b>\nللتشغيل: قفل وسائط البوت — للإيقاف: فتح وسائط البوت",
-                       "🔒 Bot media locked: <b>{state}</b>\nOn: قفل وسائط البوت — off: فتح وسائط البوت"),
+    "bot_media_show": ("🔒 قفل وسائط البوت: <b>{state}</b>\nللتشغيل: قفل وسائط البوت ↢ للإيقاف: فتح وسائط البوت",
+                       "🔒 Bot media locked: <b>{state}</b>\nOn: قفل وسائط البوت ↢ off: فتح وسائط البوت"),
     "bot_media_note": ("🔒 وسائط البوت مقفولة في المجموعة هذي، والبطاقة وصلت من غير صورة.",
                        "🔒 Bot media is locked in this group; the card arrived without a photo."),
 }
@@ -16240,7 +16345,7 @@ def _b4_team_label(team, en=False):
         return "Boys" if en else "العيال"
     if team == B4_TEAM_GIRLS:
         return "Girls" if en else "البنات"
-    return "—"
+    return ""
 
 
 def _b4_toggle(message, key, enabled, en, on_key, off_key, audit_label):
@@ -16343,7 +16448,7 @@ def _b4_bio_show(message, rest, en):
             target = int(named)
     name = _b4_member(chat_id, target)
     role = role_title(get_role(chat_id, target), en)
-    gender = _gender_label(_gender_get(chat_id, target), en) or "—"
+    gender = _gender_label(_gender_get(chat_id, target), en) or ("unknown" if en else "غير معروف")
     team = _b4_team_of(chat_id, target)
     with db() as conn:
         row = conn.execute(
@@ -16737,8 +16842,8 @@ BATCH4_COPY.update({
     "copy_row_who": ("صاحب الطلب: {name}", "Requested by: {name}"),
     "copy_row_when": ("الوقت: {when}", "When: {when}"),
     "copy_row_count": ("الأوامر اللي تتنسخ: <b>{count}</b>", "Settings to copy: <b>{count}</b>"),
-    "copy_approve_hint": ("للموافقة: موافقة الطلب {number} — للرفض: رفض الطلب {number}",
-                          "Approve: موافقة الطلب {number} — refuse: رفض الطلب {number}"),
+    "copy_approve_hint": ("للموافقة: موافقة الطلب {number} ↢ للرفض: رفض الطلب {number}",
+                          "Approve: موافقة الطلب {number} ↢ refuse: رفض الطلب {number}"),
     "copy_approved": ("✅ <b>الطلب رقم {number} اتوافق عليه</b>\nاتنسخ <b>{count}</b> إعداد حماية لمجموعة <b>{title}</b>.",
                       "✅ <b>Request {number} approved</b>\n<b>{count}</b> protection settings were copied to <b>{title}</b>."),
     "copy_refused": ("تم رفض الطلب رقم {number}.", "Request {number} was refused."),
@@ -16754,10 +16859,10 @@ BATCH4_COPY.update({
                        "🔔 <b>Admin-departure notices are on</b>\nWhen an administrator leaves or loses the role, you get one notice here."),
     "admin_leave_off": ("🔕 إشعار مغادرة المشرفين اتوقف.",
                         "🔕 Admin-departure notices are off."),
-    "admin_leave_show": ("🔔 إشعار مغادرة المشرفين: <b>{state}</b>\nللتفعيل: تفعيل مغادره المشرفين — للتعطيل: تعطيل مغادره المشرفين",
-                         "🔔 Admin-departure notices: <b>{state}</b>\nOn: تفعيل مغادره المشرفين — off: تعطيل مغادره المشرفين"),
-    "admin_left": ("🔔 <b>مشرف غادر</b>\n{name} — <code>{account_id}</code> صار <b>{status}</b> في المجموعة.",
-                   "🔔 <b>An administrator left</b>\n{name} — <code>{account_id}</code> is now <b>{status}</b> in the group."),
+    "admin_leave_show": ("🔔 إشعار مغادرة المشرفين: <b>{state}</b>\nللتفعيل: تفعيل مغادره المشرفين ↢ للتعطيل: تعطيل مغادره المشرفين",
+                         "🔔 Admin-departure notices: <b>{state}</b>\nOn: تفعيل مغادره المشرفين ↢ off: تعطيل مغادره المشرفين"),
+    "admin_left": ("🔔 <b>مشرف غادر</b>\n{name} ↢ <code>{account_id}</code> صار <b>{status}</b> في المجموعة.",
+                   "🔔 <b>An administrator left</b>\n{name} ↢ <code>{account_id}</code> is now <b>{status}</b> in the group."),
 })
 
 
@@ -17127,7 +17232,7 @@ def _b4_admin_leave_notice(update):
     try:
         bot.send_message(int(owner_id), _b4_text(
             owner_id, "admin_left", name=_b4_member(chat_id, user_id),
-            account_id=user_id, status=esc(state)))
+            account_id=user_id, status=esc(state)), parse_mode="HTML")
     except Exception:
         logger.debug("Could not send the admin-departure notice for %s", chat_id, exc_info=True)
 
@@ -17137,8 +17242,8 @@ BATCH4_COPY.update({
     "confess_on": ("🪑 <b>كرسي الاعتراف تفعّل</b>\nأي عضو يكتب كرسي اعتراف يقعد عليه، وأي حد يكتب اعتراف بيتنشر من غير اسمه.",
                    "🪑 <b>The confessional chair is on</b>\nA member types كرسي اعتراف to take it, and اعتراف posts an anonymous confession."),
     "confess_off": ("🪑 كرسي الاعتراف اتعطّل.", "🪑 The confessional chair is off."),
-    "confess_show": ("🪑 كرسي الاعتراف: <b>{state}</b>\nللتفعيل: تفعيل كرسي اعتراف — للتعطيل: تعطيل كرسي اعتراف",
-                     "🪑 Confessional chair: <b>{state}</b>\nOn: تفعيل كرسي اعتراف — off: تعطيل كرسي اعتراف"),
+    "confess_show": ("🪑 كرسي الاعتراف: <b>{state}</b>\nللتفعيل: تفعيل كرسي اعتراف ↢ للتعطيل: تعطيل كرسي اعتراف",
+                     "🪑 Confessional chair: <b>{state}</b>\nOn: تفعيل كرسي اعتراف ↢ off: تعطيل كرسي اعتراف"),
     "confess_closed": ("🪑 كرسي الاعتراف متوقف في المجموعة هذي.", "🪑 The confessional chair is off in this group."),
     "seat_taken": ("🪑 <b>{name}</b> قعد على كرسي الاعتراف.\nاسألوه اللي تبوّنه، وهو يرد. القعدة تتغير لما أحد ثاني يقعد.",
                    "🪑 <b>{name}</b> took the confessional chair.\nAsk what you like, and they answer. Anyone else may take the chair next."),
@@ -17155,8 +17260,8 @@ BATCH4_COPY.update({
     "whisper_on": ("🤫 <b>الهمس تفعّل</b>\nأي عضو يرد على رسالة ويكتب اهمس «كلامه»، والكلام يوصل للعضو في الخاص من جود.",
                    "🤫 <b>Whisper is on</b>\nReply to a message with اهمس <your words>, and the member gets it privately from Joud."),
     "whisper_off": ("🤫 الهمس اتعطّل.", "🤫 Whisper is off."),
-    "whisper_show": ("🤫 الهمس: <b>{state}</b>\nللتفعيل: تفعيل اهمس — للتعطيل: تعطيل اهمس",
-                     "🤫 Whisper: <b>{state}</b>\nOn: تفعيل اهمس — off: تعطيل اهمس"),
+    "whisper_show": ("🤫 الهمس: <b>{state}</b>\nللتفعيل: تفعيل اهمس ↢ للتعطيل: تعطيل اهمس",
+                     "🤫 Whisper: <b>{state}</b>\nOn: تفعيل اهمس ↢ off: تعطيل اهمس"),
     "whisper_closed": ("🤫 الهمس متوقف في المجموعة هذي.", "🤫 Whisper is off in this group."),
     "whisper_usage": ("رد على رسالة العضو واكتب: اهمس «كلامك».",
                       "Reply to the member's message and type: اهمس <your words>."),
@@ -17169,8 +17274,8 @@ BATCH4_COPY.update({
     "whisper_long": ("الهمسة أطول من {limit} حرف. اختصرها.", "A whisper is at most {limit} characters."),
     "whisper_self": ("ما ينفع تهمس لنفسك.", "You cannot whisper to yourself."),
     # ── كيبورد ──
-    "keyboard_add_usage": ("اكتب: اضف زر «الأمر» — مثال: اضف زر كت",
-                           "Send: اضف زر <command> — for example: اضف زر كت"),
+    "keyboard_add_usage": ("اكتب: اضف زر «الأمر» ↢ مثال: اضف زر كت",
+                           "Send: اضف زر <command> ↢ for example: اضف زر كت"),
     "keyboard_has": ("الزر <b>{word}</b> موجود بالفعل.", "The button <b>{word}</b> is already there."),
     "keyboard_full": ("الكيبورد وصل الحد ({maximum} زر).", "The keyboard reached its limit ({maximum})."),
     "keyboard_no_word": ("ما فيه زر بالاسم هذا.", "There is no such button."),
@@ -17321,7 +17426,7 @@ def _b4_whisper(message, rest, en):
     try:
         bot.send_message(target, _b4_text(
             target, "whisper_delivery", name=_b4_member(chat_id, user_id),
-            group=esc(group_title), body=esc(body)))
+            group=esc(group_title), body=esc(body)), parse_mode="HTML")
     except Exception:
         logger.debug("Could not deliver a whisper to %s", target, exc_info=True)
         send_reply(message, _b4_text(user_id, "whisper_failed", en=en))
@@ -17365,7 +17470,7 @@ def _b4_whisper_pick(message, reply, en):
     if len(excerpt) > 60:
         excerpt = excerpt[:59] + "…"
     author = getattr(reply, "from_user", None)
-    name = esc(ui_member_name(message.chat.id, author.id) or str(author.id)) if author else "—"
+    name = esc(ui_member_name(message.chat.id, author.id) or str(author.id)) if author else "·"
     kb = types.InlineKeyboardMarkup()
     kb.add(_btn("Send it to my DM" if en else "أرسله لي الخاص",
                 callback_data="whisper:dm:" + token, style=BTN_STYLE_PRIMARY))
@@ -17405,6 +17510,853 @@ def whisper_dm_callback(call):
                                  reply_markup=markup)
         except Exception:
             logger.debug("Could not offer the private-chat link", exc_info=True)
+
+
+# ── همسة بين عضوين · written in private, announced in the group, answered in private ──
+# The whole exchange happens in the private chat with Joud. The group only ever
+# sees one card, «عرض الهمسة», with one button: no words, no names. The sender is
+# never named to the target and the target is never named to the sender.
+B12_HEADS = frozenset({"همس", "اهمس", "همسه", "همسة"})
+B12_STEP_TTL = 900                    # 15 minutes to finish a guided step
+B12_REPLY_TTL = 900                   # 15 minutes to answer an opened whisper by typing
+B12_WHISPER_TTL = 7 * 24 * 3600       # an unopened whisper waits a week
+B12_MAX_EXCHANGES = 6                 # replies in one thread, then it closes
+B12_RATE_WINDOW = 3600
+B12_RATE_MAX = 12                     # whispers one member may open in an hour
+B12_PICK_MAX = 8                      # groups offered in one picker
+
+B12_COPY = {
+    "new_title": ("همسة جديدة", "New whisper"),
+    "ask_target": ("الخطوة ↢ اكتب معرف العضو (@username)", "Step ↢ send the member's @username"),
+    "ask_target_again": ("ما عرفت العضو. اكتب المعرف بالشكل @username",
+                         "I could not read that. Send the @username exactly."),
+    "words_kept": ("نصك ↢ محفوظ", "Your words ↢ saved"),
+    "ask_text": ("الخطوة ↢ اكتب نص الهمسة", "Step ↢ send the whisper text"),
+    "pick_group": ("الخطوة ↢ اختر المجموعة من الأزرار", "Step ↢ pick the group from the buttons"),
+    "to_member": ("إلى ↢ {handle}", "To ↢ {handle}"),
+    "sent_title": ("انرسلت الهمسة", "Whisper sent"),
+    "sent_state": ("الحالة ↢ تنتظر العضو يفتحها", "State ↢ waiting for the member to open it"),
+    "sent_group": ("المجموعة ↢ {group}", "Group ↢ {group}"),
+    "refused_title": ("ما انرسلت الهمسة", "The whisper was not sent"),
+    "reason_closed": ("السبب ↢ الهمس مقفّل في المجموعة هذي", "Reason ↢ whisper is off in that group"),
+    "reason_not_member": ("السبب ↢ هذا العضو مو في مجموعة تجمعكم",
+                          "Reason ↢ that member is not in a group with you"),
+    "reason_bot": ("السبب ↢ ما ينفع تهمس لبوت", "Reason ↢ a bot cannot receive a whisper"),
+    "reason_self": ("السبب ↢ ما ينفع تهمس لنفسك", "Reason ↢ you cannot whisper to yourself"),
+    "reason_busy": ("السبب ↢ عندك همسة مفتوحة في المجموعة هذي، خلّصها أول",
+                    "Reason ↢ you already have an open whisper in that group"),
+    "reason_long": ("السبب ↢ الهمسة أطول من {limit} حرف", "Reason ↢ a whisper is at most {limit} characters"),
+    "reason_cooldown": ("السبب ↢ انطر {wait} قبل همسة جديدة", "Reason ↢ wait {wait} before another whisper"),
+    "reason_rate": ("السبب ↢ كثرت الهمسات في الساعة، جرّب بعد شوي",
+                    "Reason ↢ too many whispers this hour, try again shortly"),
+    "reason_failed": ("السبب ↢ ما قدرت أنشر بطاقة الهمسة في المجموعة",
+                      "Reason ↢ I could not post the whisper card in the group"),
+    "reason_none": ("السبب ↢ ما لقيت مجموعة فيها الهمس شغّال وتجمعكم",
+                    "Reason ↢ no group with whisper on holds both of you"),
+    "cancelled": ("انلغت الهمسة", "Whisper cancelled"),
+    "cancelled_line": ("الحالة ↢ ما انرسل شي", "State ↢ nothing was sent"),
+    "offer_title": ("عرض الهمسة", "A whisper for you"),
+    "offer_line_one": ("الهمسة ↢ لك وحدك", "Whisper ↢ for you alone"),
+    "offer_line_two": ("الفتح ↢ من الخاص", "Open ↢ in private"),
+    "open_button": ("افتح الهمسة", "Open the whisper"),
+    "whisper_title": ("همسة", "A whisper"),
+    "reply_title": ("رد على همستك", "A reply to your whisper"),
+    "whisper_body": ("الهمسة ↢ {body}", "Whisper ↢ {body}"),
+    "reply_body": ("الرد ↢ {body}", "Reply ↢ {body}"),
+    "reply_hint": ("للرد ↢ اكتب ردك هنا، أو اضغط الزر", "To answer ↢ type your reply here, or press the button"),
+    "reply_button": ("رد على الهمسة", "Reply to the whisper"),
+    "opened": ("وصلتك في الخاص", "It is in your private chat"),
+    "not_yours": ("ما تقدر تفتح الهمسة هذي", "You cannot open this whisper"),
+    "expired": ("انتهت صلاحية الهمسة، اطلب همسة جديدة", "This whisper has expired, send a new one"),
+    "need_private": ("افتح محادثة جود في الخاص مرة واحدة، والهمسة توصلك هناك",
+                     "Open a private chat with Joud once, and the whisper reaches you there"),
+    "open_link": ("افتح الخاص", "Open private chat"),
+    "reply_sent": ("انرسل ردك", "Reply sent"),
+    "reply_count": ("الردود ↢ {count} من {limit}", "Replies ↢ {count} of {limit}"),
+    "reply_ok": ("الحالة ↢ وصل للطرف الثاني", "State ↢ delivered"),
+    "reply_failed": ("السبب ↢ ما قدرت أوصل ردك للطرف الثاني",
+                     "Reason ↢ I could not deliver your reply"),
+    "closed_title": ("انتهت الهمسة", "The whisper is closed"),
+    "closed_limit": ("السبب ↢ وصلت حدها {limit} ردود", "Reason ↢ it reached its limit of {limit} replies"),
+    "closed_gone": ("السبب ↢ ما هي موجودة", "Reason ↢ it is gone"),
+}
+
+_B12_TABLE_SQL = (
+    """
+    CREATE TABLE IF NOT EXISTS b12_whispers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        token TEXT NOT NULL UNIQUE,
+        chat_id INTEGER NOT NULL,
+        chat_title TEXT NOT NULL DEFAULT '',
+        sender_id INTEGER NOT NULL,
+        target_id INTEGER NOT NULL,
+        body TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'open',
+        exchanges INTEGER NOT NULL DEFAULT 0,
+        card_message_id INTEGER NOT NULL DEFAULT 0,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    )
+    """,
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_b12_one_open ON b12_whispers(chat_id,sender_id) "
+    "WHERE state IN ('open','delivered')",
+    "CREATE INDEX IF NOT EXISTS idx_b12_target ON b12_whispers(target_id,state)",
+    """
+    CREATE TABLE IF NOT EXISTS b12_whisper_steps (
+        user_id INTEGER PRIMARY KEY,
+        step TEXT NOT NULL,
+        chat_id INTEGER NOT NULL DEFAULT 0,
+        target_id INTEGER NOT NULL DEFAULT 0,
+        target_label TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        whisper_id INTEGER NOT NULL DEFAULT 0,
+        at REAL NOT NULL
+    )
+    """,
+)
+_B12_TABLES_READY = False
+_B12_TABLES_LOCK = threading.RLock()
+
+
+def _b12_tables():
+    """Create this section's tables once, so a fresh database never fails a whisper."""
+    global _B12_TABLES_READY
+    if _B12_TABLES_READY:
+        return
+    with _B12_TABLES_LOCK:
+        if _B12_TABLES_READY:
+            return
+        with db() as conn:
+            for statement in _B12_TABLE_SQL:
+                conn.execute(statement)
+        _B12_TABLES_READY = True
+
+
+def _b12_text(user_id, key, en=None, **fields):
+    arabic, english = B12_COPY.get(key, ("", ""))
+    if en is None:
+        en = user_language(user_id) == "en"
+    template = english if en else arabic
+    if not fields:
+        return template
+    try:
+        return template.format(**fields)
+    except (KeyError, IndexError):
+        return template
+
+
+def _b12_reply_markup(*buttons):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    for item in buttons:
+        kb.add(item)
+    return kb
+
+
+def _b12_split(text_value):
+    """The command word and the rest of one private message."""
+    parts = re.split(r"\s+", str(text_value or "").strip(), maxsplit=1)
+    head = parts[0].strip(".!؟?،؛:ـ") if parts and parts[0] else ""
+    return head, (parts[1].strip() if len(parts) > 1 else "")
+
+
+def _b12_handle_only(text_value):
+    """The @username in a typed line, or a bare username, or None.
+
+    Telegram usernames start at five characters, but a shorter handle is read
+    here too: the lookup then says plainly that the member was not found instead
+    of asking the same question twice.
+    """
+    found = re.findall(r"(?<![A-Za-z0-9_])@([A-Za-z0-9_]{3,32})(?![A-Za-z0-9_])",
+                       str(text_value or ""))
+    if found:
+        return found[-1]
+    candidate = str(text_value or "").strip().lstrip("@")
+    if re.fullmatch(r"[A-Za-z0-9_]{3,32}", candidate):
+        return candidate
+    return None
+
+
+def _b12_step_get(user_id):
+    """The guided step this member is in the middle of, or None when expired."""
+    _b12_tables()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM b12_whisper_steps WHERE user_id=?",
+                           (int(user_id),)).fetchone()
+    if not row:
+        return None
+    ttl = B12_REPLY_TTL if str(row["step"]) == "reply" else B12_STEP_TTL
+    if time.time() - float(row["at"]) > ttl:
+        _b12_step_clear(user_id)
+        return None
+    return {key: row[key] for key in row.keys()}
+
+
+def _b12_step_set(user_id, step, chat_id=0, target_id=0, target_label="", body="", whisper_id=0):
+    _b12_tables()
+    with db() as conn:
+        conn.execute(
+            "INSERT INTO b12_whisper_steps(user_id,step,chat_id,target_id,target_label,body,whisper_id,at) "
+            "VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET step=excluded.step, "
+            "chat_id=excluded.chat_id, target_id=excluded.target_id, "
+            "target_label=excluded.target_label, body=excluded.body, "
+            "whisper_id=excluded.whisper_id, at=excluded.at",
+            (int(user_id), str(step), int(chat_id), int(target_id), str(target_label),
+             str(body), int(whisper_id), time.time()),
+        )
+
+
+def _b12_step_clear(user_id):
+    try:
+        _b12_tables()
+        with db() as conn:
+            conn.execute("DELETE FROM b12_whisper_steps WHERE user_id=?", (int(user_id),))
+    except Exception:
+        logger.debug("Could not clear a whisper step", exc_info=True)
+
+
+def _b12_member_groups(user_id):
+    """Groups where this member has been seen at least once."""
+    with db() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT chat_id FROM known_group_users WHERE user_id=? AND chat_id<0",
+            (int(user_id),),
+        ).fetchall()
+    return [int(row["chat_id"]) for row in rows]
+
+
+def _b12_candidates(sender_id, handle):
+    """(open, closed): groups holding both members, split by the whisper switch."""
+    opened, closed = [], []
+    for chat_id in _b12_member_groups(sender_id):
+        target_id = resolve_group_username(chat_id, handle)
+        if not target_id or int(target_id) == int(sender_id):
+            continue
+        if _b4_feature(chat_id, "b4_whisper", 1):
+            opened.append((chat_id, int(target_id)))
+        else:
+            closed.append((chat_id, int(target_id)))
+    return opened, closed
+
+
+def _b12_chat_title(chat_id):
+    try:
+        title = str(getattr(bot.get_chat(int(chat_id)), "title", "") or "").strip()
+        if title:
+            return title
+    except Exception:
+        logger.debug("Could not read the group title for a whisper", exc_info=True)
+    return str(chat_id)
+
+
+def _b12_get(token):
+    _b12_tables()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM b12_whispers WHERE token=?", (str(token),)).fetchone()
+    return {key: row[key] for key in row.keys()} if row else None
+
+
+def _b12_update(whisper_id, **fields):
+    if not fields:
+        return
+    assignments = ", ".join(f"{name}=?" for name in fields)
+    values = list(fields.values()) + [float(time.time()), int(whisper_id)]
+    with db() as conn:
+        conn.execute(f"UPDATE b12_whispers SET {assignments}, updated_at=? WHERE id=?", values)
+
+
+def _b12_open_whisper_of(sender_id, chat_id):
+    with db() as conn:
+        return conn.execute(
+            "SELECT id FROM b12_whispers WHERE chat_id=? AND sender_id=? "
+            "AND state IN ('open','delivered') LIMIT 1",
+            (int(chat_id), int(sender_id)),
+        ).fetchone()
+
+
+def _b12_rate_blocked(sender_id):
+    with db() as conn:
+        row = conn.execute(
+            "SELECT count(*) AS n FROM b12_whispers WHERE sender_id=? AND created_at>?",
+            (int(sender_id), time.time() - B12_RATE_WINDOW),
+        ).fetchone()
+    return bool(row and int(row["n"]) >= B12_RATE_MAX)
+
+
+def _b12_dm(user_id, text_value, markup=None):
+    """Send one private card; False means the member never opened the bot."""
+    try:
+        bot.send_message(int(user_id), text_value, reply_markup=markup,
+                         disable_web_page_preview=True)
+        return True
+    except Exception:
+        logger.debug("Could not send a whisper card to %s", user_id, exc_info=True)
+        return False
+
+
+def _b12_deliver(row, title_key="whisper_title", body_key="whisper_body"):
+    """Hand the whisper to its target in private, with the reply button."""
+    target_id = int(row["target_id"])
+    en = user_language(target_id) == "en"
+    card = ui_card(
+        _b12_text(target_id, title_key),
+        [_b12_text(target_id, "sent_group", en=en, group=esc(row["chat_title"] or row["chat_id"])),
+         _b12_text(target_id, body_key, en=en, body=esc(row["body"])),
+         _b12_text(target_id, "reply_hint", en=en)],
+    )
+    markup = _b12_reply_markup(_btn(_b12_text(target_id, "reply_button", en=en),
+                                    callback_data="whisper:flow:reply:" + str(row["token"]),
+                                    style=BTN_STYLE_PRIMARY))
+    if not _b12_dm(target_id, card, markup):
+        return False
+    _b12_update(row["id"], state="delivered")
+    _b12_arm_reply(target_id, row)
+    return True
+
+
+def _b12_arm_reply(user_id, row, force=False):
+    """Let the member answer by typing, unless another step is already waiting."""
+    current = _b12_step_get(user_id)
+    if not force and current and str(current["step"]) in {"target", "text", "group"}:
+        return
+    _b12_step_set(user_id, "reply", chat_id=int(row["chat_id"]),
+                  target_id=int(row["sender_id"]) if int(user_id) == int(row["target_id"])
+                  else int(row["target_id"]),
+                  whisper_id=int(row["id"]))
+
+
+def _b12_refuse(chat_id, user_id, reason_key, **fields):
+    bot.send_message(int(chat_id),
+                     ui_card(_b12_text(user_id, "refused_title"),
+                             [_b12_text(user_id, "reason_" + reason_key, **fields)]),
+                     disable_web_page_preview=True)
+    logger.info("Whisper refused user=%s reason=%s", user_id, reason_key)
+
+
+def _b12_get_by_id(whisper_id):
+    _b12_tables()
+    with db() as conn:
+        row = conn.execute("SELECT * FROM b12_whispers WHERE id=?", (int(whisper_id),)).fetchone()
+    return {key: row[key] for key in row.keys()} if row else None
+
+
+def _b12_close(row):
+    _b12_update(row["id"], state="closed")
+
+
+def _b12_release_cooldown(chat_id, user_id):
+    try:
+        with db() as conn:
+            conn.execute("DELETE FROM batch2_cooldowns WHERE chat_id=? AND user_id=? AND slot=?",
+                         (int(chat_id), int(user_id), "b4whisper"))
+    except Exception:
+        logger.debug("Could not release the whisper cooldown", exc_info=True)
+
+
+def _b12_create(sender_id, chat_id, target_id, body, private_chat_id):
+    """Post «عرض الهمسة» in the group and confirm privately.
+
+    Returns (True, "ok") or (False, reason) where reason is a B12_COPY key or
+    ("cooldown", seconds left).
+    """
+    sender_id, chat_id, target_id = int(sender_id), int(chat_id), int(target_id)
+    # One card line per field: a whisper keeps its words on one line, so the
+    # card never grows an extra row the owner did not ask for.
+    body = re.sub(r"\s+", " ", str(body or "")).strip()
+    if not _b4_feature(chat_id, "b4_whisper", 1):
+        return False, "closed"
+    if target_id == sender_id:
+        return False, "self"
+    if len(body) > B4_WHISPER_MAX:
+        return False, "long"
+    try:
+        member = bot.get_chat_member(chat_id, target_id)
+    except Exception:
+        logger.debug("Could not check a whisper target's membership", exc_info=True)
+        return False, "not_member"
+    person = getattr(member, "user", None)
+    if person is not None and getattr(person, "is_bot", False):
+        return False, "bot"
+    if str(getattr(member, "status", "") or "") in ("left", "kicked"):
+        return False, "not_member"
+    if _b12_open_whisper_of(sender_id, chat_id):
+        return False, "busy"
+    if _b12_rate_blocked(sender_id):
+        return False, "rate"
+    claimed, left = _b2_claim(chat_id, sender_id, "b4whisper", B4_WHISPER_COOLDOWN)
+    if not claimed:
+        return False, ("cooldown", left)
+
+    token = secrets.token_urlsafe(6)
+    title = _b12_chat_title(chat_id)
+    card = ui_card("عرض الهمسة", ["الهمسة ↢ لك وحدك", "الفتح ↢ من الخاص"])
+    markup = _b12_reply_markup(_btn("افتح الهمسة",
+                                    callback_data="whisper:flow:open:" + token,
+                                    style=BTN_STYLE_PRIMARY))
+    try:
+        sent = bot.send_message(chat_id, card, reply_markup=markup,
+                                disable_web_page_preview=True)
+    except Exception:
+        logger.exception("Could not post a whisper card in chat %s", chat_id)
+        _b12_release_cooldown(chat_id, sender_id)
+        return False, "failed"
+
+    now = time.time()
+    try:
+        with db() as conn:
+            conn.execute(
+                "INSERT INTO b12_whispers(token,chat_id,chat_title,sender_id,target_id,body,"
+                "state,exchanges,card_message_id,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,'open',0,?,?,?)",
+                (token, chat_id, title, sender_id, target_id, body,
+                 int(getattr(sent, "message_id", 0) or 0), now, now),
+            )
+    except Exception:
+        logger.exception("Could not store a whisper for chat %s", chat_id)
+        _b12_release_cooldown(chat_id, sender_id)
+        return False, "busy"
+
+    # The audit line names the sender only: who whispered to whom is not a fact
+    # this flow may leave where an administrator can read it.
+    log_action(chat_id, sender_id, None, "همسة", "عبر الخاص", reason="whisper")
+    bot.send_message(
+        int(private_chat_id),
+        ui_card(_b12_text(sender_id, "sent_title"),
+                [_b12_text(sender_id, "sent_group", group=esc(title)),
+                 _b12_text(sender_id, "sent_state")]),
+        parse_mode="HTML", disable_web_page_preview=True)
+    return True, "ok"
+
+
+def _b12_attempt(private_chat_id, sender_id, chat_id, target_id, body):
+    """Create, and say exactly why when it cannot be created."""
+    ok, info = _b12_create(sender_id, chat_id, target_id, body, private_chat_id)
+    if ok:
+        _b12_step_clear(sender_id)
+        return True
+    if isinstance(info, tuple) and info and info[0] == "cooldown":
+        _b12_refuse(private_chat_id, sender_id, "cooldown",
+                    wait=_b4_wait(info[1], sender_id))
+        return False
+    _b12_refuse(private_chat_id, sender_id, info, limit=B4_WHISPER_MAX)
+    if info not in {"long", "cooldown"}:
+        _b12_step_clear(sender_id)
+    return False
+
+
+
+def _b12_self_handle(sender_id, handle):
+    """True when that username is the sender's own in one of their groups."""
+    for chat_id in _b12_member_groups(sender_id):
+        if resolve_group_username(chat_id, handle) == int(sender_id):
+            return True
+    return False
+
+
+def _b12_refuse_no_group(private_chat_id, user_id, handle, closed):
+    """No group holds both of you: say why, in the closest words."""
+    if _b12_self_handle(user_id, handle):
+        _b12_refuse(private_chat_id, user_id, "self")
+    else:
+        _b12_refuse(private_chat_id, user_id, "closed" if closed else "none")
+
+def _b12_pick_group(private_chat_id, user_id, label, body):
+    """More than one group holds both members: let the sender choose."""
+    opened, closed = _b12_candidates(user_id, label)
+    if not opened:
+        _b12_step_clear(user_id)
+        _b12_refuse_no_group(private_chat_id, user_id, label, closed)
+        return False
+    buttons = []
+    for chat_id, _target_id in opened[:B12_PICK_MAX]:
+        title = _b12_chat_title(chat_id)
+        buttons.append(_btn(title[:28], callback_data="whisper:flow:grp:%d" % int(chat_id)))
+    _b12_step_set(user_id, "group", target_label=label, body=body)
+    bot.send_message(
+        int(private_chat_id),
+        ui_card(_b12_text(user_id, "new_title"),
+                [_b12_text(user_id, "to_member", handle="@" + label),
+                 _b12_text(user_id, "pick_group")]),
+        reply_markup=_b12_reply_markup(*buttons), disable_web_page_preview=True)
+    return True
+
+
+def _b12_ask_target(private_chat_id, user_id, keep_words=""):
+    rows = [_b12_text(user_id, "ask_target")]
+    if keep_words:
+        rows.insert(0, _b12_text(user_id, "words_kept"))
+    _b12_step_set(user_id, "target", body=keep_words)
+    bot.send_message(int(private_chat_id),
+                     ui_card(_b12_text(user_id, "new_title"), rows),
+                     disable_web_page_preview=True)
+
+
+def _b12_ask_text(private_chat_id, user_id, label):
+    _b12_step_set(user_id, "text", target_label=label)
+    bot.send_message(
+        int(private_chat_id),
+        ui_card(_b12_text(user_id, "new_title"),
+                [_b12_text(user_id, "to_member", handle="@" + label),
+                 _b12_text(user_id, "ask_text")]),
+        disable_web_page_preview=True)
+
+
+def _b12_start_command(message, rest):
+    """«همس @name the words» in one line, or «همس» alone to start the guided flow."""
+    user_id = int(message.from_user.id)
+    private_chat_id = int(message.chat.id)
+    handle = _b12_handle_only(rest)
+    body = ""
+    if handle:
+        if ("@" + handle) in rest:
+            body = re.sub(r"\s{2,}", " ", rest.replace("@" + handle, " ", 1)).strip()
+        else:
+            body = ""
+    if not rest:
+        _b12_ask_target(private_chat_id, user_id)
+        return True
+    if not handle:
+        _b12_ask_target(private_chat_id, user_id, keep_words=rest)
+        return True
+    if not body:
+        _b12_ask_text(private_chat_id, user_id, handle)
+        return True
+    if len(body) > B4_WHISPER_MAX:
+        _b12_refuse(private_chat_id, user_id, "long", limit=B4_WHISPER_MAX)
+        return True
+    opened, closed = _b12_candidates(user_id, handle)
+    if not opened:
+        _b12_refuse_no_group(private_chat_id, user_id, handle, closed)
+        return True
+    if len(opened) > 1:
+        _b12_pick_group(private_chat_id, user_id, handle, body)
+        return True
+    chat_id, target_id = opened[0]
+    _b12_attempt(private_chat_id, user_id, chat_id, target_id, body)
+    return True
+
+
+def _b12_step_input(message, step, text_value):
+    user_id = int(message.from_user.id)
+    private_chat_id = int(message.chat.id)
+    name = str(step.get("step") or "")
+    if name == "target":
+        handle = _b12_handle_only(text_value)
+        if not handle:
+            rows = [_b12_text(user_id, "ask_target_again")]
+            if step.get("body"):
+                rows.insert(0, _b12_text(user_id, "words_kept"))
+            bot.send_message(private_chat_id,
+                             ui_card(_b12_text(user_id, "new_title"), rows),
+                             disable_web_page_preview=True)
+            return True
+        kept = str(step.get("body") or "")
+        opened, closed = _b12_candidates(user_id, handle)
+        if not opened:
+            _b12_step_clear(user_id)
+            _b12_refuse_no_group(private_chat_id, user_id, handle, closed)
+            return True
+        if not kept:
+            if len(opened) > 1:
+                _b12_pick_group(private_chat_id, user_id, handle, "")
+            else:
+                _b12_ask_text(private_chat_id, user_id, handle)
+            return True
+        if len(opened) > 1:
+            _b12_pick_group(private_chat_id, user_id, handle, kept)
+            return True
+        chat_id, target_id = opened[0]
+        _b12_attempt(private_chat_id, user_id, chat_id, target_id, kept)
+        return True
+    if name == "text":
+        handle = str(step.get("target_label") or "")
+        if not handle:
+            _b12_ask_target(private_chat_id, user_id)
+            return True
+        if len(text_value) > B4_WHISPER_MAX:
+            _b12_refuse(private_chat_id, user_id, "long", limit=B4_WHISPER_MAX)
+            return True
+        opened, closed = _b12_candidates(user_id, handle)
+        if not opened:
+            _b12_step_clear(user_id)
+            _b12_refuse_no_group(private_chat_id, user_id, handle, closed)
+            return True
+        if len(opened) > 1:
+            _b12_pick_group(private_chat_id, user_id, handle, text_value)
+            return True
+        chat_id, target_id = opened[0]
+        _b12_attempt(private_chat_id, user_id, chat_id, target_id, text_value)
+        return True
+    if name == "group":
+        bot.send_message(
+            private_chat_id,
+            ui_card(_b12_text(user_id, "new_title"),
+                    [_b12_text(user_id, "to_member",
+                               handle="@" + str(step.get("target_label") or "")),
+                     _b12_text(user_id, "pick_group")]),
+            disable_web_page_preview=True)
+        return True
+    if name == "reply":
+        return _b12_reply_input(message, step, text_value)
+    _b12_step_clear(user_id)
+    return False
+
+
+def _b12_reply_input(message, step, text_value):
+    user_id = int(message.from_user.id)
+    private_chat_id = int(message.chat.id)
+    row = _b12_get_by_id(int(step.get("whisper_id") or 0))
+    if not row or str(row["state"]) == "closed" or \
+            time.time() - float(row["created_at"]) > B12_WHISPER_TTL:
+        _b12_step_clear(user_id)
+        bot.send_message(private_chat_id,
+                         ui_card(_b12_text(user_id, "closed_title"),
+                                 [_b12_text(user_id, "closed_gone")]),
+                         disable_web_page_preview=True)
+        return True
+    if user_id == int(row["sender_id"]):
+        other_id = int(row["target_id"])
+    elif user_id == int(row["target_id"]):
+        other_id = int(row["sender_id"])
+    else:
+        _b12_step_clear(user_id)
+        return True
+    if len(text_value) > B4_WHISPER_MAX:
+        _b12_refuse(private_chat_id, user_id, "long", limit=B4_WHISPER_MAX)
+        return True
+    exchanges = int(row["exchanges"] or 0) + 1
+    if exchanges > B12_MAX_EXCHANGES:
+        _b12_close(row)
+        _b12_step_clear(user_id)
+        bot.send_message(private_chat_id,
+                         ui_card(_b12_text(user_id, "closed_title"),
+                                 [_b12_text(user_id, "closed_limit",
+                                            limit=B12_MAX_EXCHANGES)]),
+                         disable_web_page_preview=True)
+        return True
+    en = user_language(other_id) == "en"
+    card = ui_card(
+        _b12_text(other_id, "reply_title"),
+        [_b12_text(other_id, "sent_group", en=en,
+                   group=esc(row["chat_title"] or row["chat_id"])),
+         _b12_text(other_id, "reply_body", en=en, body=esc(text_value)),
+         _b12_text(other_id, "reply_hint", en=en)],
+    )
+    markup = _b12_reply_markup(_btn(_b12_text(other_id, "reply_button", en=en),
+                                    callback_data="whisper:flow:reply:" + str(row["token"]),
+                                    style=BTN_STYLE_PRIMARY))
+    if not _b12_dm(other_id, card, markup):
+        _b12_step_clear(user_id)
+        _b12_refuse(private_chat_id, user_id, "reply_failed")
+        return True
+    _b12_update(row["id"], exchanges=exchanges, state="delivered")
+    _b12_arm_reply(other_id, row)
+    _b12_step_clear(user_id)
+    bot.send_message(
+        private_chat_id,
+        ui_card(_b12_text(user_id, "reply_sent"),
+                [_b12_text(user_id, "reply_count", count=exchanges,
+                           limit=B12_MAX_EXCHANGES),
+                 _b12_text(user_id, "reply_ok")]),
+        disable_web_page_preview=True)
+    return True
+
+
+def _b12_private_applies(message):
+    """Only private text, and only when it is a whisper command or a waiting step."""
+    if not message.chat or message.chat.type != "private":
+        return False
+    if not message.from_user or getattr(message.from_user, "is_bot", False):
+        return False
+    text_value = (message.text or "").strip()
+    if not text_value or text_value.startswith("/"):
+        return False
+    head, _rest = _b12_split(text_value)
+    if head in B12_HEADS:
+        return True
+    try:
+        if _get_extra_service_state(message.from_user.id):
+            return False
+    except Exception:
+        logger.debug("Could not read the services state", exc_info=True)
+    return _b12_step_get(message.from_user.id) is not None
+
+
+def _b12_private_flow(message):
+    """A whisper command, or the answer to the step Joud is already waiting on.
+
+    While a step is waiting, only the bare word «همس» restarts the flow, so the
+    words of a whisper are never read as a command, even when they begin with
+    «همس» themselves.
+    """
+    user_id = int(message.from_user.id)
+    text_value = (message.text or "").strip()
+    head, rest = _b12_split(text_value)
+    step = _b12_step_get(user_id)
+    if step is None:
+        if head in B12_HEADS:
+            return _b12_start_command(message, rest)
+        return False
+    if head in B12_HEADS and not rest:
+        _b12_step_clear(user_id)
+        return _b12_start_command(message, "")
+    if str(step.get("step")) == "reply" and head in B12_HEADS and _b12_handle_only(rest):
+        _b12_step_clear(user_id)
+        return _b12_start_command(message, rest)
+    if _CANCEL_WORDS_RE.fullmatch(text_value.casefold()):
+        _b12_step_clear(user_id)
+        bot.send_message(int(message.chat.id),
+                         ui_card(_b12_text(user_id, "cancelled"),
+                                 [_b12_text(user_id, "cancelled_line")]),
+                         disable_web_page_preview=True)
+        return True
+    return _b12_step_input(message, step, text_value)
+
+
+@bot.message_handler(content_types=["text"], func=lambda m: _b12_private_applies(m))
+def whisper_private_message(message):
+    """The whisper written to Joud in private: «همس @name the words» or «همس» alone."""
+    try:
+        _b12_private_flow(message)
+    except Exception:
+        logger.exception("Whisper private flow failed user=%s",
+                         getattr(message.from_user, "id", "?"))
+
+
+def _b12_bot_username():
+    try:
+        return str(getattr(get_bot_identity(), "username", "") or "").strip()
+    except Exception:
+        logger.debug("Could not read the bot username", exc_info=True)
+        return ""
+
+
+def _b12_start_delivery(message, start_arg=""):
+    """A target who just opened the bot: hand over whatever waited for them."""
+    user_id = int(getattr(message.from_user, "id", 0) or 0)
+    if not user_id:
+        return 0
+    rows = []
+    token = str(start_arg or "").strip()
+    if token.startswith("whisper_"):
+        row = _b12_get(token[len("whisper_"):])
+        if row and int(row["target_id"]) == user_id and str(row["state"]) != "closed":
+            rows = [row]
+    if not rows:
+        _b12_tables()
+        with db() as conn:
+            found = conn.execute(
+                "SELECT * FROM b12_whispers WHERE target_id=? AND state='open' "
+                "ORDER BY created_at DESC LIMIT 2", (user_id,)).fetchall()
+        rows = [{key: item[key] for key in item.keys()} for item in found]
+    delivered = 0
+    for row in rows:
+        if time.time() - float(row["created_at"]) > B12_WHISPER_TTL:
+            _b12_close(row)
+            continue
+        if _b12_deliver(row):
+            delivered += 1
+    return delivered
+
+
+def _b12_callback_open(call, token):
+    user_id = int(call.from_user.id)
+    row = _b12_get(token)
+    if not row:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    if user_id != int(row["target_id"]):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "not_yours"), show_alert=True)
+        return
+    if str(row["state"]) == "closed" or \
+            time.time() - float(row["created_at"]) > B12_WHISPER_TTL:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    if not _b4_feature(row["chat_id"], "b4_whisper", 1):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "reason_closed"), show_alert=True)
+        return
+    if _b12_deliver(row):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "opened"))
+        return
+    username = _b12_bot_username()
+    if not username:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "need_private"), show_alert=True)
+        return
+    url = "https://t.me/%s?start=whisper_%s" % (username, token)
+    markup = _b12_reply_markup(_btn(_b12_text(user_id, "open_link"), url=url))
+    try:
+        bot.edit_message_reply_markup(int(row["chat_id"]), int(row["card_message_id"]),
+                                      reply_markup=markup)
+    except Exception:
+        logger.debug("Could not swap the whisper card for a private-chat link", exc_info=True)
+    bot.answer_callback_query(call.id, _b12_text(user_id, "need_private"), show_alert=True)
+
+
+def _b12_callback_reply(call, token):
+    user_id = int(call.from_user.id)
+    row = _b12_get(token)
+    if not row:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    if user_id not in (int(row["sender_id"]), int(row["target_id"])):
+        bot.answer_callback_query(call.id, _b12_text(user_id, "not_yours"), show_alert=True)
+        return
+    if str(row["state"]) == "closed" or \
+            time.time() - float(row["created_at"]) > B12_WHISPER_TTL:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    _b12_arm_reply(user_id, row, force=True)
+    bot.answer_callback_query(call.id, _b12_text(user_id, "reply_hint"))
+
+
+def _b12_callback_group(call, payload):
+    user_id = int(call.from_user.id)
+    step = _b12_step_get(user_id)
+    if not step or str(step.get("step")) != "group":
+        bot.answer_callback_query(call.id, _b12_text(user_id, "expired"), show_alert=True)
+        return
+    try:
+        chat_id = int(payload)
+    except (TypeError, ValueError):
+        bot.answer_callback_query(call.id)
+        return
+    label = str(step.get("target_label") or "")
+    body = str(step.get("body") or "")
+    opened, _closed = _b12_candidates(user_id, label)
+    match = [target for group, target in opened if int(group) == chat_id]
+    if not match:
+        bot.answer_callback_query(call.id, _b12_text(user_id, "reason_not_member"),
+                                  show_alert=True)
+        return
+    if not body:
+        _b12_ask_text(user_id, user_id, label)
+        bot.answer_callback_query(call.id)
+        return
+    _b12_attempt(user_id, user_id, chat_id, int(match[0]), body)
+    bot.answer_callback_query(call.id)
+
+
+@bot.callback_query_handler(func=lambda c: bool(c.data and c.data.startswith("whisper:flow:")))
+def whisper_flow_callback(call):
+    """One entry point for the whisper buttons: open, reply, pick the group."""
+    parts = str(call.data or "").split(":")
+    action = parts[2] if len(parts) > 2 else ""
+    payload = parts[3] if len(parts) > 3 else ""
+    try:
+        if action == "open":
+            _b12_callback_open(call, payload)
+        elif action == "reply":
+            _b12_callback_reply(call, payload)
+        elif action == "grp":
+            _b12_callback_group(call, payload)
+        else:
+            bot.answer_callback_query(call.id)
+    except Exception:
+        logger.exception("Whisper button failed action=%s", action)
+        try:
+            bot.answer_callback_query(call.id, "تعذر تنفيذ الطلب. حاول مرة أخرى.",
+                                      show_alert=True)
+        except Exception:
+            logger.debug("Could not answer a failed whisper button", exc_info=True)
 
 
 # ── كيبورد: a personal keyboard of command buttons ──
@@ -17540,7 +18492,7 @@ def _b4_keyboard_remove(message, rest, en):
             markup = types.ReplyKeyboardRemove()
         except Exception:
             markup = None
-    send_reply(message, _b4_text(user_id, "keyboard_removed", en=en, word=esc(word or "—")),
+    send_reply(message, _b4_text(user_id, "keyboard_removed", en=en, word=esc(word or "·")),
                 reply_markup=markup)
 
 
@@ -17573,8 +18525,8 @@ BATCH4_COPY.update({
     "shop_state": ("🛍️ البيع: <b>{state}</b> · الأصناف: <b>{count}/{limit}</b>",
                    "🛍️ Sale: <b>{state}</b> · Items: <b>{count}/{limit}</b>"),
     "shop_value": ("💰 قيمة المتجر: <b>{value}</b>", "💰 Shop value: <b>{value}</b>"),
-    "shop_footer": ("للبيع: بيع «اسم الحاجة» — للسرقة: زرف اغراضه بالرد على صاحبه",
-                    "To sell: بيع <item> — to steal: زرف اغراضه as a reply"),
+    "shop_footer": ("للبيع: بيع «اسم الحاجة» ↢ للسرقة: زرف اغراضه بالرد على صاحبه",
+                    "To sell: بيع <item> ↢ to steal: زرف اغراضه as a reply"),
     "shop_usage": ("اكتب: حجز «العدد» «اسم الحاجة»، زي: حجز 2 شاحن",
                    "Type: حجز <count> <item>, like: حجز 2 شاحن"),
     "shop_count_range": ("العدد من 1 لـ {limit} في المرة.", "The count runs from 1 to {limit}."),
@@ -18461,19 +19413,19 @@ BATCH3_COPY = {
     "report_usage": ("اكتب: برنت بالرد على رسالة العضو، أو برنت @اسمه.",
                      'Type "برنت" as a reply to the member, or "برنت @username".'),
     "report_title": ("📋 برنت {name}", "🧾 Record for {name}"),
-    "report_state": ("الحالة الآن: <b>{state}</b>", "Current state: <b>{state}</b>"),
+    "report_state": ("الحالة ↢ <b>{state}</b>", "State ↢ <b>{state}</b>"),
     "report_state_banned": ("محظور", "banned"),
     "report_state_restricted": ("مقيّد (مكتوم)", "restricted"),
     "report_state_member": ("عضو", "member"),
     "report_state_left": ("ما في المجموعة", "not in the group"),
     "report_state_admin": ("مشرف في تيليجرام", "Telegram administrator"),
     "report_actor_unknown": ("غير معروف", "unknown"),
-    "report_warns": ("الإنذارات: <b>{count}/{limit}</b>", "Warnings: <b>{count}/{limit}</b>"),
-    "report_total": ("القيود المسجلة: <b>{count}</b>", "Restrictions on record: <b>{count}</b>"),
-    "report_row": ("{index}. <b>{action}</b> ↢ {actor}\n{when}",
-                   "{index}. <b>{action}</b> — {actor}\n{when}"),
-    "report_reason": ("السبب: {reason}", "Reason: {reason}"),
-    "report_link": ("الرسالة: {link}", "Message: {link}"),
+    "report_warns": ("الإنذارات ↢ <b>{count}/{limit}</b>", "Warnings ↢ <b>{count}/{limit}</b>"),
+    "report_total": ("القيود المسجلة ↢ <b>{count}</b>", "Restrictions on record ↢ <b>{count}</b>"),
+    "report_row": ("{index}. <b>{action}</b> ↢ {actor} ↢ {when}",
+                   "{index}. <b>{action}</b> ↢ {actor} ↢ {when}"),
+    "report_reason": ("السبب ↢ {reason}", "Reason ↢ {reason}"),
+    "report_link": ("الرسالة ↢ {link}", "Message ↢ {link}"),
     "report_link_text": ("افتح الرسالة", "Open the message"),
     "report_empty": ("ما فيه قيود مسجلة على العضو هذا.", "No restrictions are on record for this member."),
     "report_footer": ("آخر {limit} قيد مسجل. القيود تتسجل من أول تشغيل النسخة هذي.",
@@ -18481,15 +19433,15 @@ BATCH3_COPY = {
     # ── reasons for admin actions ──
     "reasons_on_ok": ("📝 <b>الأسباب اتفعّلت</b>\nمن الحين أي حظر أو تقييد أو كتم لازم يكتب معاه السبب، وبيتسجل في برنت.\nالمالك مستثنى.",
                       "📝 <b>Reasons are on</b>\nEvery ban, restrict or mute must now carry its reason, and the reason is kept in the record.\nThe owner is exempt."),
-    "reasons_off_ok": ("📝 <b>الأسباب انقفلت</b>\nالإجراءات صارت من غير سبب إجباري. اللي اتسجل قبل كذا يفضل مكانه.",
+    "reasons_off_ok": ("📝 <b>الأسباب انقفلت</b>\nالإجراءات صارت من غير سبب إجباري. اللي انحفظ قبل كذا يفضل مكانه.",
                        "📝 <b>Reasons are off</b>\nActions no longer need a reason. What was already recorded stays."),
-    "reasons_show": ("📝 أسباب الإجراءات للمشرفين: <b>{state}</b>\nللتشغيل: تفعيل الاسباب للمشرفين — للإيقاف: تعطيل الاسباب للمشرفين",
-                     "📝 Reasons for admin actions: <b>{state}</b>\nTurn on: تفعيل الاسباب للمشرفين — turn off: تعطيل الاسباب للمشرفين"),
+    "reasons_show": ("📝 أسباب الإجراءات للمشرفين: <b>{state}</b>\nللتشغيل: تفعيل الاسباب للمشرفين ↢ للإيقاف: تعطيل الاسباب للمشرفين",
+                     "📝 Reasons for admin actions: <b>{state}</b>\nTurn on: تفعيل الاسباب للمشرفين ↢ turn off: تعطيل الاسباب للمشرفين"),
     "reasons_needed": ("الأسباب مفعّلة في المجموعة هذي، ومحصلش أي إجراء.\nاكتب السبب بعد الأمر: {example}",
                        "Reasons are on in this group and nothing was applied.\nWrite the reason after the command: {example}"),
     # ── كشف الرد / كشف الامر ──
-    "reveal_usage": ("رد على الرسالة اللي أبغى تعرف ردودها واكتب: كشف الرد — أو للأوامر: كشف الامر.",
-                     'Reply to the message and send "كشف الرد" — or for commands: "كشف الامر".'),
+    "reveal_usage": ("رد على الرسالة اللي أبغى تعرف ردودها واكتب: كشف الرد ↢ أو للأوامر: كشف الامر.",
+                     'Reply to the message and send "كشف الرد" ↢ or for commands: "كشف الامر".'),
     "reveal_title": ("🔍 كشف الرد", "🔎 Where the replies are"),
     "reveal_command_title": ("🔍 كشف الأمر", "🔎 Where the command was used"),
     "reveal_text": ("النص: «{text}»", "Text: «{text}»"),
@@ -18512,7 +19464,7 @@ BATCH3_COPY = {
     "activity_messages": ("رسائل في المجموعة: <b>{count}</b>", "Messages in the group: <b>{count}</b>"),
     "activity_last_seen": ("آخر ظهور: {when}", "Last seen: {when}"),
     "activity_actions": ("إجراءات إشرافية: <b>{count}</b>", "Moderation actions: <b>{count}</b>"),
-    "activity_last_action": ("آخر إجراء: {action} — {when}", "Last action: {action} — {when}"),
+    "activity_last_action": ("آخر إجراء: {action} ↢ {when}", "Last action: {action} ↢ {when}"),
     "activity_breakdown": ("التفصيل: {rows}", "Breakdown: {rows}"),
     "activity_points": ("نقاط التفاعل: <b>{points}</b>", "Interaction points: <b>{points}</b>"),
     "activity_none": ("ما فيه نشاط مسجل للمشرف هذا لحد الآن.", "No activity is on record for this administrator yet."),
@@ -18521,31 +19473,31 @@ BATCH3_COPY = {
                    'Type: ضع كليشه مشرف <image description> | <button title>\nExample: ضع كليشه مشرف The admin who solves everything | المشرف المثالي\nFor the image: reply to a photo with this command, or leave it and I take your profile photo.'),
     "card_no_photo": ("محتاج صورة: رد على صورة بالكلام هذا، أو ارفع صورة لك في تيليجرام وأنا هاخدها.",
                       "I need an image: reply to a photo with this command, or set a profile photo and I will use it."),
-    "card_stored": ("🖼️ <b>الكليشه اتخزنت</b>\nالوصف: {description}\nالزر: {button}\nلنشرها: رفع مشرف مثالي — أو أي حد يكتب المشرف المثالي.",
-                    "🖼️ <b>Card stored</b>\nDescription: {description}\nButton: {button}\nTo post it: رفع مشرف مثالي — or any member writes المشرف المثالي."),
+    "card_stored": ("🖼️ <b>الكليشه اتخزنت</b>\nالوصف: {description}\nالزر: {button}\nلنشرها: رفع مشرف مثالي ↢ أو أي حد يكتب المشرف المثالي.",
+                    "🖼️ <b>Card stored</b>\nDescription: {description}\nButton: {button}\nTo post it: رفع مشرف مثالي ↢ or any member writes المشرف المثالي."),
     "card_missing": ("ما فيه كليشه متخزنة إلى الحين. المالك يخزنها بـ: ضع كليشه مشرف «الوصف» | «عنوان الزر»",
                      'No card is stored yet. The owner stores it with: ضع كليشه مشرف <description> | <button title>'),
-    "card_caption": ("🌟 <b>{title}</b>\n{description}\n— رفعها {raiser}",
-                     "🌟 <b>{title}</b>\n{description}\n— raised by {raiser}"),
+    "card_caption": ("🌟 <b>{title}</b>\n{description}\n↢ رفعها {raiser}",
+                     "🌟 <b>{title}</b>\n{description}\n↢ raised by {raiser}"),
     "card_cooldown": ("انطر شوي قبل ما ترفع الكليشه مرة ثانية. باقي {wait}.",
                       "Wait before raising the card again. {wait} left."),
-    "card_button_text": ("{description}\n— {title}", "{description}\n— {title}"),
+    "card_button_text": ("{description}\n↢ {title}", "{description}\n↢ {title}"),
 }
 
 
 BATCH3_COPY.update({
     # ── custom replies ──
-    "reply_usage": ("اكتب: اضف ردي — وبعدها كلمة الرد، وبعدها الرد الظاهر.\nأو على طول: حط كلمة الرد «الكلمة» ثم حط الرد الظاهر بالرسالة بالرد على الرسالة.",
-                    'Type "اضف ردي" — then the trigger word, then the reply text.\nOr directly: حط كلمة الرد <word> then حط الرد الظاهر بالرسالة as a reply to the message.'),
+    "reply_usage": ("اكتب: اضف ردي ↢ وبعدها كلمة الرد، وبعدها الرد الظاهر.\nأو على طول: حط كلمة الرد «الكلمة» ثم حط الرد الظاهر بالرسالة بالرد على الرسالة.",
+                    'Type "اضف ردي" ↢ then the trigger word, then the reply text.\nOr directly: حط كلمة الرد <word> then حط الرد الظاهر بالرسالة as a reply to the message.'),
     "reply_ask_word": ("✍️ <b>كلمة الرد</b>\nاكتب الكلمة اللي لما حد يكتبها أرد بالرد حقك (حتى {limit} حرف).\nللإلغاء: الغاء",
                        "✍️ <b>The trigger word</b>\nSend the word that should get your reply (up to {limit} characters).\nTo cancel: الغاء"),
     "reply_ask_body": ("✍️ <b>الرد الظاهر</b>\nاكتب الرد، أو رد على الرسالة اللي فيها الرد واكتب: حط الرد الظاهر بالرسالة\nللإلغاء: الغاء",
                        '✍️ <b>The reply text</b>\nSend the reply, or reply to the message that holds it and send: حط الرد الظاهر بالرسالة\nTo cancel: الغاء'),
-    "reply_word_set": ("✅ الكلمة اتسجلت: «{word}»\nالحين ابعت الرد الظاهر، أو رد على الرسالة واكتب: حط الرد الظاهر بالرسالة",
+    "reply_word_set": ("✅ الكلمة انحفظت: «{word}»\nالحين ابعت الرد الظاهر، أو رد على الرسالة واكتب: حط الرد الظاهر بالرسالة",
                        '✅ Word saved: «{word}»\nNow send the reply text, or reply to the message and send: حط الرد الظاهر بالرسالة'),
-    "reply_body_set": ("✅ الرد اتسجل.\nالحين ابعت كلمة الرد: حط كلمة الرد «الكلمة»",
+    "reply_body_set": ("✅ الرد انحفظ.\nالحين ابعت كلمة الرد: حط كلمة الرد «الكلمة»",
                        "✅ Reply text saved.\nNow send the trigger word: حط كلمة الرد <word>"),
-    "reply_saved": ("💬 <b>ردك اتسجل</b>\nالكلمة: «{word}»\nالرد: {body}\nأي حد يكتب الكلمة، البوت يرد بردك.",
+    "reply_saved": ("💬 <b>ردك انحفظ</b>\nالكلمة: «{word}»\nالرد: {body}\nأي حد يكتب الكلمة، البوت يرد بردك.",
                     "💬 <b>Your reply is saved</b>\nWord: «{word}»\nReply: {body}\nWhen anyone sends the word, the bot posts your reply."),
     "reply_updated": ("💬 <b>ردك اتحدّث</b>\nالكلمة: «{word}»\nالرد: {body}",
                       "💬 <b>Your reply is updated</b>\nWord: «{word}»\nReply: {body}"),
@@ -18557,8 +19509,8 @@ BATCH3_COPY.update({
     "reply_mine_title": ("💬 ردودك", "💬 Your replies"),
     "reply_mine_empty": ("ما فيه ردود ليك. اكتب: اضف ردي", 'You have no replies. Type "اضف ردي"'),
     "reply_mine_row": ("{index}. «{word}» → {body}", "{index}. «{word}» → {body}"),
-    "reply_deleted": ("🗑️ <b>مسحت ردود العضو</b>\n{name} — الردود الممسوحة: <b>{count}</b>",
-                      "🗑️ <b>Member replies removed</b>\n{name} — replies removed: <b>{count}</b>"),
+    "reply_deleted": ("🗑️ <b>مسحت ردود العضو</b>\n{name} ↢ الردود الممسوحة: <b>{count}</b>",
+                      "🗑️ <b>Member replies removed</b>\n{name} ↢ replies removed: <b>{count}</b>"),
     "reply_deleted_none": ("ما فيه ردود مسجلة للعضو هذا.", "That member has no replies on record."),
     "reply_avatars_on": ("🖼️ <b>ردودي بالصورة تفعّلت</b>\nالردود تظهر بصورة صاحبها.",
                          "🖼️ <b>Replies with avatars are on</b>\nA reply is posted with its owner's photo."),
@@ -18567,11 +19519,11 @@ BATCH3_COPY.update({
     "reply_attribution": ("💬 رد {name}", "💬 Reply from {name}"),
     "reply_cooldown": ("انطر شوي قبل رد جديد. باقي {wait}.", "Wait before another reply. {wait} left."),
     # ── special replies ──
-    "special_usage": ("اكتب: اضف رد مميز «الاسم» — وبعدها ابعت الرد.\nأي جملة فيها الاسم تاخذ الرد.",
-                      'Type "اضف رد مميز <name>" — then send the reply.\nAny sentence containing that name gets the reply.'),
+    "special_usage": ("اكتب: اضف رد مميز «الاسم» ↢ وبعدها ابعت الرد.\nأي جملة فيها الاسم تاخذ الرد.",
+                      'Type "اضف رد مميز <name>" ↢ then send the reply.\nAny sentence containing that name gets the reply.'),
     "special_ask_body": ("✍️ <b>رد مميز: {name}</b>\nابعت الرد اللي يظهر مع أي جملة فيها الاسم.\nللإلغاء: الغاء",
                          "✍️ <b>Special reply: {name}</b>\nSend the reply that appears with any sentence containing the name.\nTo cancel: الغاء"),
-    "special_saved": ("⭐ <b>الرد المميز اتسجل</b>\nالاسم: «{name}»\nالرد: {body}",
+    "special_saved": ("⭐ <b>الرد المميز انحفظ</b>\nالاسم: «{name}»\nالرد: {body}",
                       "⭐ <b>Special reply saved</b>\nName: «{name}»\nReply: {body}"),
     "special_full": ("عندك {limit} رد مميز، وهو أقصى عدد.", "You already keep {limit} special replies, the maximum."),
     "special_list_title": ("⭐ الردود المميزة", "⭐ Special replies"),
@@ -18690,7 +19642,7 @@ def _b3_mention(chat_id, user_id, en=False):
 def _b3_when(iso_text):
     """A stored UTC timestamp, written in the zone the group reads."""
     if not iso_text:
-        return "—"
+        return "·"
     try:
         moment = datetime.fromisoformat(str(iso_text))
         if moment.tzinfo is None:
@@ -18751,12 +19703,7 @@ def _b3_report(message, rest, en):
             (chat_id, int(target), *B3_RESTRICTION_LABELS, B3_REPORT_LIMIT),
         ).fetchall()
     state = member_status(chat_id, int(target), force=True)
-    state_text = {
-        "kicked": _b3_text(user_id, "report_state_banned", en=en),
-        "restricted": _b3_text(user_id, "report_state_restricted", en=en),
-        "member": _b3_text(user_id, "report_state_member", en=en),
-        "left": _b3_text(user_id, "report_state_left", en=en),
-    }.get(state or "", _b3_text(user_id, "report_state_left", en=en))
+    state_text = _member_state_word(chat_id, int(target), en, telegram_state=state or "")
     card_rows = [
         _b3_text(user_id, "report_state", en=en, state=state_text),
         _b3_text(user_id, "report_warns", en=en, count=get_warnings(chat_id, int(target)),
@@ -18764,10 +19711,8 @@ def _b3_report(message, rest, en):
         _b3_text(user_id, "report_total", en=en, count=len(rows)),
     ]
     if not rows:
-        card_rows.append("")
         card_rows.append(_b3_text(user_id, "report_empty", en=en))
     for index, row in enumerate(rows, start=1):
-        card_rows.append("")
         card_rows.append(_b3_text(
             user_id, "report_row", en=en, index=index, action=esc(row["action"]),
             actor=_b3_plain(chat_id, int(row["actor_id"] or 0), en) if row["actor_id"]
@@ -18781,7 +19726,6 @@ def _b3_report(message, rest, en):
             card_rows.append(_b3_text(
                 user_id, "report_link", en=en,
                 link=f'<a href="{esc(link)}">{esc(_b3_text(user_id, "report_link_text", en=en))}</a>'))
-    card_rows.append("")
     card_rows.append(_b3_text(user_id, "report_footer", en=en, limit=B3_REPORT_LIMIT))
     send_reply(message, ui_card(
         _b3_text(user_id, "report_title", en=en,
@@ -18937,14 +19881,7 @@ def _b3_admin_activity(message, rest, en):
             "SELECT count,last_at FROM b3_interaction WHERE chat_id=? AND user_id=?",
             (chat_id, target)).fetchone()
     status = member_status(chat_id, target, force=True)
-    state_text = {
-        "creator": _b3_text(user_id, "report_state_admin", en=en),
-        "administrator": _b3_text(user_id, "report_state_admin", en=en),
-        "member": _b3_text(user_id, "report_state_member", en=en),
-        "restricted": _b3_text(user_id, "report_state_restricted", en=en),
-        "kicked": _b3_text(user_id, "report_state_banned", en=en),
-        "left": _b3_text(user_id, "report_state_left", en=en),
-    }.get(status or "", _b3_text(user_id, "report_state_left", en=en))
+    state_text = _member_state_word(chat_id, target, en, telegram_state=status or "")
     role = get_role(chat_id, target)
     card_rows = [
         _b3_text(user_id, "activity_role", en=en, role=role_title(role, en)),
@@ -18955,7 +19892,7 @@ def _b3_admin_activity(message, rest, en):
     card_rows.append(_b3_text(user_id, "activity_messages", en=en, count=messages))
     last_seen = (member["last_active"] if member else "") or (interaction["last_at"] if interaction else "")
     card_rows.append(_b3_text(user_id, "activity_last_seen", en=en,
-                              when=_b3_when(last_seen) if last_seen else "—"))
+                              when=_b3_when(last_seen) if last_seen else "·"))
     card_rows.append(_b3_text(user_id, "activity_actions", en=en,
                               count=int(total_row["n"]) if total_row else 0))
     if last_row is not None:
@@ -19735,6 +20672,33 @@ def _b3_join_date(chat_id, target_id):
         return str(stamp)[:10]
 
 
+def _member_state_word(chat_id, target_id, en, telegram_state=None):
+    """One member's state word, read the same way on every card.
+
+    Telegram reports "restricted" for any member with custom permissions, which
+    includes a group whose default permissions are limited. That is not a muted
+    member, so the word comes from the actual right to send messages.
+    """
+    state = (telegram_state if telegram_state is not None
+             else (member_status(chat_id, target_id) or ""))
+    if state == "kicked":
+        return "Banned" if en else "محظور"
+    if state == "left":
+        return "Left" if en else "غادر"
+    if state in ("creator", "administrator"):
+        return "Telegram administrator" if en else "مشرف في تيليجرام"
+    cannot_speak = False
+    if state == "restricted":
+        try:
+            perms = getattr(bot.get_chat_member(chat_id, target_id), "permissions", None)
+            cannot_speak = perms is not None and getattr(perms, "can_send_messages", True) is False
+        except Exception:
+            logger.debug("Could not read a member's permissions", exc_info=True)
+    if cannot_speak:
+        return "Muted" if en else "مكتوم"
+    return "Active" if en else "سليم"
+
+
 def _b3_member_card(message, rest, en):
     """كشف: one member's card, by reply, id, @username or one clear name."""
     if not admin_only(message):
@@ -19761,21 +20725,7 @@ def _b3_member_card(message, rest, en):
     else:
         shown_username = "none" if en else "لا يوجد"
     joined = _b3_join_date(chat_id, target_id) or ("unknown" if en else "غير معروف")
-    telegram_state = member_status(chat_id, target_id) or ""
-    try:
-        muted_now = bool(_member_is_already_muted(chat_id, target_id))
-    except Exception:
-        muted_now = False
-    if telegram_state == "kicked":
-        shown_state = "Banned" if en else "محظور"
-    elif telegram_state == "left":
-        shown_state = "Left" if en else "غادر"
-    elif muted_now:
-        shown_state = "Muted" if en else "مكتوم"
-    elif telegram_state == "restricted":
-        shown_state = "Restricted" if en else "مقيّد"
-    else:
-        shown_state = "Active" if en else "سليم"
+    shown_state = _member_state_word(chat_id, target_id, en)
     rows = [
         ("Name" if en else "الاسم") + f" \u21a2 {name}",
         ("Username" if en else "المعرف") + f" \u21a2 {shown_username}",
@@ -20254,7 +21204,7 @@ def admin_list(message):
         rows = []
         for item in admins[:50]:
             role = ("Owner" if en else "المالك") if item.status == "creator" else ("Admin" if en else "مشرف")
-            rows.append(f"• {user_link(item.user)} — {role}")
+            rows.append(f"• {user_link(item.user)} ↢ {role}")
         send_reply(message, ui_card("Group administrators" if en else "مشرفو المجموعة", rows))
     except ApiTelegramException:
         send_reply(message, "تعذر جلب قائمة المشرفين.")
@@ -20669,6 +21619,25 @@ def bot_can_delete_messages(chat_id):
         return False
 
 
+# One protection switch can own companion settings that always move with it.
+PROTECTION_COMPANIONS = {"lock_stickers": ("lock_video_notes", "lock_animations")}
+
+
+def protection_setting_keys(setting_key):
+    """The settings one protection moves, the named switch first."""
+    return (setting_key,) + PROTECTION_COMPANIONS.get(setting_key, ())
+
+
+def write_protection_setting(chat_id, setting_key, enabled):
+    """Write one protection and every companion it moves with it.
+
+    Both paths — the typed command and the panel button — call this, so the
+    three sticker settings can never drift apart again.
+    """
+    for key in protection_setting_keys(setting_key):
+        set_setting(chat_id, key, int(enabled))
+
+
 def apply_protection_setting(message, setting_key, enabled, label):
     """Flip one protection switch: one command, one change, one message.
 
@@ -20678,6 +21647,7 @@ def apply_protection_setting(message, setting_key, enabled, label):
     chat_id = message.chat.id
     actor_role = get_role(chat_id, message.from_user.id)
     if not is_admin(chat_id, message.from_user.id) and role_rank(actor_role) < role_rank("admin"):
+        send_reply(message, "هذا الإعداد مخصص لمشرفي المجموعة.")
         return
     # A media lock is "قفل", a filter is "تفعيل": "قفل حماية الروابط" is not Arabic.
     verb_on, verb_off = ("قفل", "فتح") if setting_key.startswith("lock_") else ("تفعيل", "إيقاف")
@@ -20686,7 +21656,7 @@ def apply_protection_setting(message, setting_key, enabled, label):
         send_reply(message, f"❌ تعذر {verb} {esc(label)}: يجب منح جود صلاحية حذف الرسائل.")
         return
     try:
-        set_setting(chat_id, setting_key, int(enabled))
+        write_protection_setting(chat_id, setting_key, enabled)
         log_action(chat_id, message.from_user.id, None, f"{verb} {label}", "natural-language")
         send_reply(message, f"✅ تم {verb} {esc(label)}.")
     except Exception:
@@ -21307,7 +22277,7 @@ def _add_replied_message_context(message, prompt):
     else:
         label = "رسالة مقتبسة"
     context = (
-        "[سياق الرسالة التي يرد عليها المستخدم — من " + label + "]\n"
+        "[سياق الرسالة التي يرد عليها المستخدم ↢ من " + label + "]\n"
         + quoted[:3000]
         + "\n[نهاية سياق الرسالة]\n\n"
         + "[رسالة المستخدم الحالية]\n"
@@ -22691,7 +23661,7 @@ def project_owner_panel(message):
         provider_names = "قيد التطوير (مفتاح الذكاء الاصطناعي مقفول)"
     else:
         provider_names = ", ".join(name for name, _ in providers) if providers else "لا يوجد مزوّد مضبوط"
-    text_value = ("<b>Joud — Owner Panel</b>\n\n"
+    text_value = ("<b>Joud ↢ Owner Panel</b>\n\n"
                   f"Registered groups: <b>{groups_count}</b>\n"
                   f"Known users: <b>{users_count}</b>\n"
                   f"Moderation log entries: <b>{actions_count}</b>\n"
@@ -22741,7 +23711,7 @@ def private_ai_status(message):
                 detail = re.sub(r"[\r\n\t]+", " ", str(detail))[:220]
                 reason = (f"HTTP {status}" if status else type(exc).__name__)
                 if detail and detail.casefold() not in reason.casefold():
-                    reason += f" — {detail}"
+                    reason += f" ↢ {detail}"
                 logger.warning("AI connectivity test failed for %s (%s): %s", provider, reason, detail)
                 test_lines.append((f"{provider}: connection failed ({reason}) 🔴" if en else
                                    f"{provider}: فشل اختبار الاتصال ({reason}) 🔴"))
@@ -22820,7 +23790,7 @@ DOWNLOAD_MAX_SECONDS = DOWNLOAD_MAX_MINUTES * 60
 # The download service was removed at the owner's request. The flag keeps every
 # entry point answering one line instead of downloading anything.
 DOWNLOADS_REMOVED = True
-DOWNLOAD_REMOVED_AR = "🚫 خدمة التنزيل اتشالت من البوت."
+DOWNLOAD_REMOVED_AR = "🚫 خدمة التنزيل انشالت من البوت."
 DOWNLOAD_REMOVED_EN = "🚫 The download service was removed from the bot."
 
 DOWNLOAD_MAX_CONCURRENT = _bounded_int_env("ARAKEL_DOWNLOAD_MAX_CONCURRENT", 3, 1, 8)
@@ -22837,10 +23807,10 @@ PORTAL_FAIRY = "\U0001F9DA\U0001F3FB\u200D\u2640\uFE0F"
 def portal_start_text(user_id):
     """Welcoming entry point for the private Joud workspace selector."""
     if user_language(user_id) == "en":
-        return ui_card("جود",
-                       ["البوت ↢ لإدارة مجموعات تيليجرام",
-                        "الحماية ↢ روابط وسبام وإنذارات وكتم وحظر وقوانين",
-                        "الأقسام ↢ اختر من تحت"],
+        return ui_card("Joud",
+                       ["The bot ↢ runs Telegram groups",
+                        "Protection ↢ links, spam, warnings, mute, ban and rules",
+                        "Sections ↢ pick one below"],
                        None, bold_title=True)
     # The owner's approved wording, exactly as he wrote it. It is built here
     # rather than through ui_card because a card strips emoji, and these lines
@@ -22859,17 +23829,20 @@ def portal_home_markup(user_id):
     en = user_language(user_id) == "en"
     kb = types.InlineKeyboardMarkup(row_width=1)
     kb.add(_btn("Group Management Bot" if en else "بوت إدارة المجموعات",
-                callback_data="portal:groups"))
-    services_label = SERVICES_BOT_NAME_EN if en else SERVICES_BOT_NAME_AR
-    kb.add(_btn(services_label, callback_data="portal:services"))
+                callback_data="portal:groups", style=BTN_STYLE_PRIMARY))
+    # The owner wants this one visibly unfinished: the label says so and the
+    # button opens a status card, never a working section.
+    services_label = ((SERVICES_BOT_NAME_EN + " ↢ Under development") if en
+                      else (SERVICES_BOT_NAME_AR + " ↢ قيد التطوير"))
+    kb.add(_btn(services_label, callback_data="portal:services", style=BTN_STYLE_SUCCESS))
 
     ai_enabled = private_ai_is_enabled(user_id)
     if not ai_feature_enabled():
-        ai_label = ("Private AI : Under development" if en else "الذكاء الاصطناعي : قيد التطوير")
+        ai_label = ("Private AI ↢ Under development" if en else "الذكاء الاصطناعي ↢ قيد التطوير")
     else:
-        ai_label = (("Private AI : Enabled" if ai_enabled else "Private AI : Disabled") if en else
-                    ("الذكاء الاصطناعي : مفعّل" if ai_enabled else "الذكاء الاصطناعي : متوقف"))
-    kb.add(_btn(ai_label, callback_data="privateai:toggle"))
+        ai_label = (("Private AI ↢ Enabled" if ai_enabled else "Private AI ↢ Disabled") if en else
+                    ("الذكاء الاصطناعي ↢ مفعّل" if ai_enabled else "الذكاء الاصطناعي ↢ متوقف"))
+    kb.add(_btn(ai_label, callback_data="privateai:toggle", style=BTN_STYLE_DANGER))
     return kb
 
 
@@ -22907,17 +23880,6 @@ def _service_nav_markup(user_id, back_callback="svc:home"):
     en = user_language(user_id) == "en"
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.row(_service_back_button(back_callback, user_id),
-           _btn("Main menu ⌂" if en else "القائمة الرئيسية ⌂", callback_data="portal:home"))
-    return kb
-
-
-def _download_service_markup(user_id):
-    """Keep the downloader screen intact while exposing the optional enhancer."""
-    en = user_language(user_id) == "en"
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    kb.add(_btn("Enhance an uploaded video ✦" if en else "تحسين جودة فيديو موجود ✦",
-                callback_data="svc:enhance"))
-    kb.row(_service_back_button("svc:home", user_id),
            _btn("Main menu ⌂" if en else "القائمة الرئيسية ⌂", callback_data="portal:home"))
     return kb
 
@@ -23495,7 +24457,7 @@ def _handle_publish_target_input(message):
             normalized_target = _normalize_publish_target_input(raw)
             target_chat = _personal_resolve_publish_target(user_id, normalized_target)
         except RuntimeError as exc:
-            bot.send_message(message.chat.id, esc(str(exc)[:240]))
+            bot.send_message(message.chat.id, esc(str(exc)[:240]), parse_mode="HTML")
             return
         except Exception as exc:
             logger.info("Personal publishing target resolution failed (%s)", type(exc).__name__)
@@ -23521,7 +24483,8 @@ def _handle_publish_target_input(message):
 
     ok, note = _validate_and_save_publish_target(user_id, target_chat)
     clear_extra_service_state(user_id)
-    bot.send_message(message.chat.id, esc(note), reply_markup=_publish_menu_markup(user_id))
+    bot.send_message(message.chat.id, esc(note), reply_markup=_publish_menu_markup(user_id),
+                     parse_mode="HTML")
 
 
 def _publish_screen_text(user_id):
@@ -26233,40 +27196,6 @@ class _SafeVideoRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise urllib.error.HTTPError(newurl, code, "Redirect to an unsupported host blocked", headers, fp)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-def _resolve_tiktok_short_url(url):
-    parsed = urllib.parse.urlsplit(url)
-    host = (parsed.hostname or "").lower().rstrip(".")
-    if host not in {"vt.tiktok.com", "vm.tiktok.com"}:
-        return url
-    if parsed.scheme.lower() != "https":
-        raise RuntimeError("استخدم رابط TikTok المختصر الآمن الذي يبدأ بـ https://")
-    opener = urllib.request.build_opener(_SafeVideoRedirectHandler())
-    request = urllib.request.Request(
-        url, headers={"User-Agent": "Mozilla/5.0 (compatible; ARAKEL/1.6.6)",
-                      "Range": "bytes=0-0", "Accept": "text/html,*/*"}, method="GET")
-    try:
-        response = opener.open(request, timeout=12)
-        try:
-            final_url = response.geturl()
-            final = urllib.parse.urlsplit(final_url)
-            final_host = (final.hostname or "").lower().rstrip(".")
-            if final.scheme.lower() != "https" or final_host not in _VIDEO_REDIRECT_HOSTS:
-                raise RuntimeError("وجهة رابط TikTok المختصر غير مدعومة.")
-            return final_url
-        finally:
-            response.close()
-    except urllib.error.HTTPError as exc:
-
-
-        if exc.code in (403, 405, 416, 429, 500, 502, 503):
-            return url
-        raise RuntimeError("تعذر تحويل رابط TikTok المختصر. أرسل الرابط مرة أخرى أو استخدم الرابط الكامل.") from exc
-    except urllib.error.URLError as exc:
-
-
-        logger.info("TikTok short-link pre-resolution unavailable: %s", exc)
-        return url
-
 # ═════════════════════════════════════════════════════════════════════════════
 # DOWNLOAD PIPELINE · link validation, yt-dlp run, size/duration/concurrency/quota limits
 # ═════════════════════════════════════════════════════════════════════════════
@@ -26369,41 +27298,6 @@ def _initialize_download_tools():
                 "available" if package else "unavailable", runtime_name)
 
 
-def _validate_video_download_url(raw_url):
-    """Validate a public supported-platform video URL and classify TikTok photo posts."""
-    raw = (raw_url or "").strip()
-    if not raw or len(raw) > 2048:
-        raise RuntimeError("أرسل رابط فيديو صالحًا لا يتجاوز 2048 حرفًا.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
-        raise RuntimeError("الرابط يحتوي على محارف تحكم غير مسموح بها.")
-    if not re.match(r"^https?://", raw, re.I):
-        raise RuntimeError("أرسل رابطًا يبدأ بـ https:// أو http://.")
-    parsed = urllib.parse.urlsplit(raw)
-    host = (parsed.hostname or "").lower().rstrip(".")
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        raise RuntimeError("رقم المنفذ في الرابط غير صالح.") from exc
-    expected_port = 443 if parsed.scheme.lower() == "https" else 80
-    if (parsed.scheme.lower() not in ("http", "https") or not host
-            or parsed.username or parsed.password or port not in (None, expected_port)
-            or host not in _VIDEO_REDIRECT_HOSTS):
-        raise RuntimeError(
-            "الرابط غير مدعوم لهذه الخدمة. استخدم رابطًا عامًا من YouTube أو TikTok أو Instagram أو Facebook أو X أو Vimeo أو Dailymotion."
-        )
-    if host in {"tiktok.com", "www.tiktok.com", "m.tiktok.com"}:
-        path_parts = [part.lower() for part in parsed.path.split("/") if part]
-        if "photo" in path_parts:
-            raise RuntimeError("هذا رابط منشور صور من TikTok وليس فيديو. تنزيل منشورات الصور غير مدعوم حاليًا؛ أرسل رابط فيديو بدلًا منه.")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        raise RuntimeError("لا نقبل عناوين IP مباشرة؛ أرسل رابط المنصة الأصلي.")
-    return raw
-
-
 class _DownloadLimitError(RuntimeError):
     """A hard service limit refused a download before it consumed host resources."""
 
@@ -26436,22 +27330,6 @@ def _arabic_unit(count, one, two, few, many):
     if 3 <= value <= 10:
         return few
     return many
-
-
-def _download_limits_summary(en=False):
-    if en:
-        return (f"Up to {DOWNLOAD_MAX_MB} MB and {DOWNLOAD_MAX_MINUTES} min per file. "
-                f"{DOWNLOAD_MAX_CONCURRENT} simultaneous downloads total; "
-                f"{DOWNLOAD_DAILY_LIMIT} per member every 24 hours.")
-    minutes = "%s %s" % (DOWNLOAD_MAX_MINUTES, _arabic_unit(
-        DOWNLOAD_MAX_MINUTES, "دقيقة", "دقيقتان", "دقائق", "دقيقة"))
-    downloads = "%s %s" % (DOWNLOAD_DAILY_LIMIT, _arabic_unit(
-        DOWNLOAD_DAILY_LIMIT, "تنزيل", "تنزيلان", "تنزيلات", "تنزيلًا"))
-    concurrent = "%s %s" % (DOWNLOAD_MAX_CONCURRENT, _arabic_unit(
-        DOWNLOAD_MAX_CONCURRENT, "تنزيل", "تنزيلان", "تنزيلات", "تنزيلًا"))
-    return ("الحد الأقصى للملف %s، والمدة %s. الحد لكل عضو %s كل 24 ساعة، "
-            "وحد التنزيل في نفس الوقت للبوت كله: %s."
-            % (DOWNLOAD_MAX_LABEL, minutes, downloads, concurrent))
 
 
 def _download_enforce_duration(info):
@@ -26527,73 +27405,6 @@ def _download_quota_message(retry_after):
 
 _DOWNLOAD_WORK_LOCK = threading.Lock()
 _DOWNLOAD_ACTIVE_USERS = set()
-
-def _download_worker_guarded(chat_id, user_id, url, wait_state=None):
-    delivered = False
-    try:
-        delivered = bool(_download_worker(chat_id, user_id, url, wait_state=wait_state))
-    except Exception:
-        logger.exception("Unexpected video worker failure for user %s", user_id)
-        try:
-            if wait_state:
-                wait_state["final_text"] = "⚠️  تعذّر إكمال التنزيل بسبب خطأ في بيئة الاستضافة. حاول مرة أخرى لاحقًا."
-            else:
-                bot.send_message(chat_id, "⚠️  تعذّر إكمال التنزيل بسبب خطأ في بيئة الاستضافة. حاول مرة أخرى لاحقًا.",
-                                 reply_markup=_service_nav_markup(user_id, "svc:home"))
-            _service_log(user_id, "download", "Unexpected worker failure", "failed")
-        except Exception:
-            logger.exception("Could not report unexpected download worker failure")
-    finally:
-        if not delivered:
-            # A job that produced no file does not use up the member's daily quota.
-            _download_quota_refund(user_id)
-        _stop_dhikr_wait(wait_state, update_message=not delivered)
-        with _DOWNLOAD_WORK_LOCK:
-            _DOWNLOAD_ACTIVE_USERS.discard(int(user_id))
-
-def _start_download_worker(chat_id, user_id, url):
-    """Take a global slot and a quota unit, then start the job. Returns (started, note)."""
-    user_key = int(user_id)
-    busy_note = ""
-    with _DOWNLOAD_WORK_LOCK:
-        if user_key in _DOWNLOAD_ACTIVE_USERS:
-            busy_note = "هناك تنزيل جارٍ بالفعل. اذكر الله حتى تظهر نتيجته 🌿"
-        elif len(_DOWNLOAD_ACTIVE_USERS) >= DOWNLOAD_MAX_CONCURRENT:
-            busy_note = "خدمة التنزيل مشغولة حاليًا. أعد المحاولة بعد اكتمال إحدى العمليات."
-        else:
-            _DOWNLOAD_ACTIVE_USERS.add(user_key)
-    if busy_note:
-        _service_log(user_key, "download", "Download request rejected by a service limit", "busy")
-        return False, busy_note
-    _package, _runtime, missing_note = _download_dependencies(url)
-    if missing_note:
-        with _DOWNLOAD_WORK_LOCK:
-            _DOWNLOAD_ACTIVE_USERS.discard(user_key)
-        _service_log(user_key, "download", "Download tools unavailable", "not_configured")
-        return False, missing_note
-    allowed, _remaining, retry_after = _download_quota_reserve(user_key)
-    if not allowed:
-        with _DOWNLOAD_WORK_LOCK:
-            _DOWNLOAD_ACTIVE_USERS.discard(user_key)
-        _service_log(user_key, "download", "Download request rejected by a service limit", "busy")
-        return False, _download_quota_message(retry_after)
-    wait_state = _start_dhikr_wait(chat_id, user_key)
-    worker = threading.Thread(
-        target=_download_worker_guarded, args=(chat_id, user_key, url, wait_state),
-        name=f"arakel-download-{user_key}", daemon=True,
-    )
-    try:
-        worker.start()
-    except Exception:
-        error_text = "تعذر بدء عملية التنزيل على الاستضافة. حاول مرة أخرى لاحقًا."
-        if wait_state:
-            _stop_dhikr_wait(wait_state, final_text="⚠️  " + error_text)
-        with _DOWNLOAD_WORK_LOCK:
-            _DOWNLOAD_ACTIVE_USERS.discard(user_key)
-        _download_quota_refund(user_key)
-        logger.exception("Could not start download worker for user %s", user_key)
-        return False, "" if wait_state else error_text
-    return True, "started"
 
 _VIDEO_ENHANCE_LOCK = threading.Lock()
 _VIDEO_ENHANCE_ACTIVE_USERS = set()
@@ -26808,11 +27619,12 @@ def _video_enhancement_worker(chat_id, user_id, file_id, file_size, file_name, s
         safe_message = str(exc) if isinstance(exc, RuntimeError) else "حدث خطأ أثناء معالجة الفيديو على الاستضافة."
         try:
             bot.edit_message_text("تعذّر تحسين الفيديو.\n" + esc(safe_message[:300]),
-                                  chat_id, status_message_id,
+                                  chat_id, status_message_id, parse_mode="HTML",
                                   reply_markup=_service_nav_markup(user_id, "svc:home"))
         except Exception:
             try:
                 bot.send_message(chat_id, "تعذّر تحسين الفيديو. " + esc(safe_message[:260]),
+                                 parse_mode="HTML",
                                  reply_markup=_service_nav_markup(user_id, "svc:home"))
             except Exception:
                 logger.exception("Could not report video enhancement failure")
@@ -26846,218 +27658,6 @@ def _start_video_enhancement(chat_id, user_id, file_id, file_size, file_name):
             _VIDEO_ENHANCE_ACTIVE_USERS.discard(uid)
         logger.exception("Could not start video enhancement for user %s", uid)
         return False, "تعذّر بدء معالجة الفيديو على الاستضافة. حاول مرة أخرى."
-
-
-def _download_worker(chat_id, user_id, url, wait_state=None):
-    temp_dir = None
-    try:
-        yt_dlp, runtime_options, missing_note = _download_dependencies(url)
-        if missing_note:
-            if wait_state:
-                wait_state["final_text"] = missing_note
-            else:
-                bot.send_message(chat_id, missing_note,
-                                 reply_markup=_service_nav_markup(user_id, "svc:home"))
-            _service_log(user_id, "download", "Download tools unavailable", "not_configured")
-            return False
-        temp_dir = tempfile.mkdtemp(prefix="arakel_dl_")
-        max_bytes = DOWNLOAD_MAX_BYTES
-        def safe_filter(info, incomplete):
-            if info.get("is_live") or info.get("live_status") == "is_live":
-                return "لا يتم تنزيل البث المباشر."
-            try:
-                age_limit = int(info.get("age_limit") or 0)
-            except (TypeError, ValueError):
-                age_limit = 0
-            if age_limit >= 18:
-                return "هذا الفيديو غير متاح للتنزيل."
-            # Second line of defence: refuse an over-long video even when the
-            # metadata pre-check could not read its duration.
-            _download_enforce_duration(info)
-            return None
-        def size_guard(progress):
-            if progress.get("status") != "downloading":
-                return
-            downloaded = progress.get("downloaded_bytes")
-            try:
-                downloaded = int(downloaded) if downloaded is not None else 0
-            except (TypeError, ValueError):
-                downloaded = 0
-            if downloaded > max_bytes:
-                raise yt_dlp.utils.DownloadError("ARAKEL_LIMIT_FILESIZE: downloaded data exceeded the service limit")
-
-        opts = {
-            "outtmpl": os.path.join(temp_dir, "%(title).80s-%(id)s.%(ext)s"),
-
-
-            # Prefer the highest available resolution (up to 4K), then codec
-            # compatibility and bitrate. The final merged file is checked against
-            # the active Telegram transport limit before upload.
-            "format": "bv*+ba/b",
-            "format_sort": ["res", "fps", "hdr:12", "vcodec", "acodec", "br", "size"],
-            "format_sort_force": True,
-            "merge_output_format": "mp4",
-            "noplaylist": True,
-            "max_filesize": max_bytes, "socket_timeout": 25,
-            "retries": 4, "fragment_retries": 5, "extractor_retries": 3,
-            "concurrent_fragment_downloads": 3,
-            "file_access_retries": 1, "ignoreerrors": False,
-            "quiet": True, "no_warnings": True, "cachedir": False,
-            "restrictfilenames": True, "windowsfilenames": True,
-            "writethumbnail": False, "writesubtitles": False,
-            "writeautomaticsub": False, "progress_hooks": [size_guard],
-            "match_filter": safe_filter,
-        }
-        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        if host in {"tiktok.com", "www.tiktok.com", "m.tiktok.com", "vt.tiktok.com", "vm.tiktok.com"}:
-            opts["http_headers"] = {
-                "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                               "AppleWebKit/537.36 (KHTML, like Gecko) "
-                               "Chrome/140.0.0.0 Safari/537.36"),
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Referer": "https://www.tiktok.com/",
-            }
-        opts.update(runtime_options)
-        # Refuse an over-limit video before a single byte is transferred. When a site
-        # will not answer a metadata-only request, the in-flight guards still apply.
-        try:
-            probe_opts = {key: value for key, value in opts.items()
-                          if key not in ("progress_hooks", "match_filter", "max_filesize")}
-            probe_opts["format"] = "bv*+ba/b"
-            with yt_dlp.YoutubeDL(probe_opts) as probe:
-                probe_info = probe.extract_info(url, download=False)
-            if isinstance(probe_info, dict) and probe_info.get("_type") != "playlist":
-                _download_enforce_duration(probe_info)
-        except _DownloadLimitError:
-            raise
-        except Exception:
-            logger.info("Pre-download metadata check was inconclusive; in-flight limits stay active")
-        # Start with the absolute best stream. If the resulting file exceeds the
-        # active Telegram limit, retry progressively lower caps instead of failing
-        # while a smaller, still high-quality version may be available.
-        quality_formats = [
-            "bv*+ba/b",
-            "bv*[height<=2160]+ba/b[height<=2160]/best[height<=2160]/best",
-            "bv*[height<=1440]+ba/b[height<=1440]/best[height<=1440]/best",
-            "bv*[height<=1080]+ba/b[height<=1080]/best[height<=1080]/best",
-            "bv*[height<=720]+ba/b[height<=720]/best[height<=720]/best",
-            "bv*[height<=480]+ba/b[height<=480]/best[height<=480]/best",
-            "best",
-        ]
-        info = None
-        file_path = None
-        for attempt_index, format_selector in enumerate(quality_formats):
-            # Remove all outputs from the previous oversized attempt.
-            for old_name in os.listdir(temp_dir):
-                old_path = os.path.join(temp_dir, old_name)
-                try:
-                    if os.path.isfile(old_path) or os.path.islink(old_path):
-                        os.remove(old_path)
-                    elif os.path.isdir(old_path):
-                        shutil.rmtree(old_path, ignore_errors=True)
-                except OSError:
-                    logger.debug("Could not clear previous download attempt file", exc_info=True)
-            opts["format"] = format_selector
-            try:
-                with yt_dlp.YoutubeDL(opts) as ydl:
-                    candidate_info = ydl.extract_info(url, download=True)
-                if not isinstance(candidate_info, dict) or candidate_info.get("_type") == "playlist":
-                    raise RuntimeError("لم يتم العثور على فيديو منفرد قابل للتنزيل.")
-                try:
-                    final_age_limit = int(candidate_info.get("age_limit") or 0)
-                except (TypeError, ValueError):
-                    final_age_limit = 0
-                if final_age_limit >= 18:
-                    raise RuntimeError("هذا الفيديو غير متاح للتنزيل.")
-                candidates = [os.path.join(temp_dir, name) for name in os.listdir(temp_dir)
-                              if os.path.isfile(os.path.join(temp_dir, name))
-                              and not name.endswith((".part", ".ytdl"))]
-                if not candidates:
-                    raise RuntimeError("لم ينتج ملف فيديو قابل للإرسال.")
-                candidates.sort(key=lambda path: os.path.getsize(path), reverse=True)
-                candidate_path = candidates[0]
-                if os.path.getsize(candidate_path) > max_bytes:
-                    raise RuntimeError("ARAKEL_LIMIT_FILESIZE_FINAL: الملف النهائي يتجاوز حد الإرسال.")
-                info = candidate_info
-                file_path = candidate_path
-                break
-            except Exception as attempt_error:
-                attempt_text = str(attempt_error).lower()
-                is_size_error = any(token in attempt_text for token in (
-                    "filesize", "file size", "max-filesize", "larger than",
-                    "exceeded the service limit", "arakel_limit_filesize",
-                    "يتجاوز حد الإرسال",
-                ))
-                is_merge_error = any(token in attempt_text for token in (
-                    "ffmpeg", "merger", "postprocessor", "post-processing",
-                ))
-                if is_merge_error and "best[ext=mp4]/best" not in quality_formats:
-                    quality_formats.insert(attempt_index + 1, "best[ext=mp4]/best")
-                    logger.info("Retrying video download with the best single-file format because a merger is unavailable")
-                    continue
-                if not is_size_error:
-                    raise
-                if attempt_index >= len(quality_formats) - 1:
-                    raise RuntimeError("تعذّر العثور على نسخة من الفيديو ضمن حد الإرسال المتاح.") from attempt_error
-                logger.info("Retrying video download with a lower quality cap after size limit (attempt %s)",
-                            attempt_index + 1)
-        if info is None or file_path is None:
-            raise RuntimeError("تعذّر تجهيز ملف فيديو قابل للإرسال.")
-        title = str(info.get("title") or "Video")[:180]
-        note = "اكتمل التنزيل بأعلى جودة أمكن توفيرها ضمن حد الإرسال."
-        caption = "الفيديو: " + esc(title) + "\n" + note
-        # Stop animated text edits before changing that same message to media.
-        _stop_dhikr_wait(wait_state, update_message=False)
-        status_id = wait_state["message_id"] if wait_state else None
-        _finish_video_card(chat_id, user_id, status_id, file_path, caption, note,
-                           as_video=file_path.lower().endswith(".mp4"))
-        _service_log(user_id, "download", "Completed permitted public video download", "ok")
-        return True
-    except Exception as exc:
-        if isinstance(exc, _DownloadLimitError) or _LIMIT_MARKER.lower() in str(exc).lower():
-            # A member hitting a limit is normal traffic, not a fault: no traceback.
-            logger.info("Download refused by a service limit for user %s: %s", user_id, str(exc)[:200])
-        else:
-            logger.exception("Video download failed for user %s: %s", user_id, str(exc)[:500])
-        try:
-            raw_error = str(exc).lower()
-            if isinstance(exc, _DownloadLimitError) or _LIMIT_MARKER.lower() in raw_error:
-                user_message = _download_limit_display(str(exc))
-            elif any(marker in raw_error for marker in ("javascript", "js runtime", "challenge solving",
-                                                       "nsig extraction", "yt-dlp-ejs")):
-                user_message = "يتعذّر على yt-dlp قراءة الفيديو. اطلب من مسؤول الاستضافة تحديث yt-dlp[default] ومشغّل JavaScript."
-            elif any(marker in raw_error for marker in ("age-restricted", "age restricted", "age limit")):
-                user_message = "هذا الفيديو غير متاح للتنزيل."
-            elif "filesize" in raw_error or "file size" in raw_error or "too large" in raw_error:
-                user_message = "حجم الفيديو يتجاوز حد الإرسال الحالي (" + DOWNLOAD_MAX_LABEL + ")."
-            elif "ffmpeg" in raw_error or "postprocessing" in raw_error or "merger" in raw_error:
-                user_message = ('الاستضافة لا تملك أداة معالجة الوسائط المطلوبة. حدّث yt-dlp وثبّت ffmpeg، أو جرّب رابطًا يتيح فيديو MP4 مباشرًا.')
-            elif "requested format is not available" in raw_error or "no video formats found" in raw_error:
-                user_message = 'لم توفر المنصة صيغة فيديو قابلة للتنزيل لهذا الرابط حاليًا. قد يكون المحتوى خاصًا أو محجوبًا أو غير متاح في بلد الاستضافة.'
-            elif "http error 403" in raw_error or "403 forbidden" in raw_error:
-                user_message = 'المنصة رفضت طلب الخادم (403). الرابط قد يكون صحيحًا، لكن الوصول الآلي محظور أو يتطلب صلاحية.'
-            elif "private" in raw_error or "login" in raw_error or "sign in" in raw_error:
-                user_message = "هذا الفيديو غير متاح للتنزيل العام؛ قد يتطلب تسجيل الدخول أو صلاحية وصول."
-            elif "unsupported url" in raw_error or "not a valid url" in raw_error:
-                user_message = "صيغة الرابط غير مدعومة. أرسل رابط فيديو مباشرًا من إحدى المنصات المتاحة."
-            elif "[tiktok]" in raw_error or "tiktok" in raw_error or "unexpected response" in raw_error:
-                user_message = ("تعذّر قراءة صفحة TikTok من خادم الاستضافة. جُرّب طلب المتصفح تلقائيًا، "
-                                "لكن قد تمنع TikTok الوصول من عنوان الخادم؛ حدّث yt-dlp إلى أحدث إصدار، "
-                                "ثم أعد المحاولة. بعض الروابط قد تظل غير متاحة للتنزيل الآلي.")
-            else:
-                user_message = "لم نتمكن من تنزيل الفيديو حاليًا. قد تكون المنصة غيّرت طريقة إتاحة المحتوى أو تعذّر الوصول إليه من الخادم. جرّب لاحقًا أو استخدم رابطًا آخر."
-            if wait_state:
-                wait_state["final_text"] = "⚠️  تعذّر إكمال التنزيل.\n" + user_message
-            else:
-                bot.send_message(chat_id, "⚠️  تعذّر إكمال التنزيل.\n" + user_message,
-                                 reply_markup=_service_nav_markup(user_id, "svc:home"))
-        except Exception:
-            logger.exception("Could not report download failure")
-        _service_log(user_id, "download", "Download failed", "failed")
-    finally:
-        if temp_dir:
-            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def _open_video_result_menu(message, text_value, markup):
@@ -27100,6 +27700,12 @@ def _extra_services_callback_impl(call):
             "الزر هذا ما متاح الحين. افتح /start من جديد.",
             "This button is no longer available. Open /start again."), show_alert=True)
         return
+    if root == "svc" and action == "download":
+        # The downloader is gone: the tap answers with the removed-service line
+        # and the screen stays exactly where it was.
+        bot.answer_callback_query(call.id, DOWNLOAD_REMOVED_EN if en else DOWNLOAD_REMOVED_AR,
+                                 show_alert=True)
+        return
     bot.answer_callback_query(call.id)
     if root == "portal":
         clear_extra_service_state(user_id)
@@ -27111,7 +27717,11 @@ def _extra_services_callback_impl(call):
         elif action == "groups":
             _service_edit(call, private_start_text(user_id), private_start_markup(user_id, msg.chat.id))
         elif action == "services":
-            _service_edit(call, service_home_text(user_id), service_home_markup(user_id))
+            # Under development by the owner's decision: a status card, no sections.
+            _service_edit(call, ui_card(SERVICES_BOT_NAME_EN if en else SERVICES_BOT_NAME_AR,
+                                        [("Status \u21a2 Under development" if en
+                                          else "الحالة \u21a2 قيد التطوير")]),
+                          portal_home_markup(user_id))
         return
     if root == "svc":
         clear_extra_service_state(user_id)
@@ -27141,22 +27751,6 @@ def _extra_services_callback_impl(call):
                                   if not en else
                                   "Checks the connection and redirects only; it never opens or downloads the page. Send /cancel to stop."),
                           _service_nav_markup(user_id, "svc:home"))
-        elif action == "download":
-            send_reply(message, DOWNLOAD_REMOVED_EN if en else DOWNLOAD_REMOVED_AR)
-            return
-            _set_extra_service_state(user_id, "video_download")
-            platforms = "YouTube أو TikTok أو Instagram أو Facebook أو X أو Vimeo أو Dailymotion"
-            supported = "YouTube, TikTok, Instagram, Facebook, X, Vimeo or Dailymotion"
-            rows = [f"Send a public link from {supported}." if en else f"ابعت رابط عام من {platforms}.",
-                    _download_limits_summary(en)]
-            if DOWNLOAD_MAX_MB < DOWNLOAD_REQUESTED_MAX_MB:
-                rows.append(
-                    f"The {DOWNLOAD_REQUESTED_MAX_MB} MB setting needs a local Bot API."
-                    if en else f"عشان الحد يوصل إلى {DOWNLOAD_REQUESTED_MAX_MB} ميجابايت، لازم واجهة Bot API محلية.")
-            _service_edit(call, ui_card("Video downloader" if en else "تحميل الفيديوهات", rows,
-                "To stop, send /cancel. You can also enhance a video you upload."
-                if en else "تقدر بعد تحسّن فيديو بتبعته مباشرة. للإلغاء ابعت <code>\u200e/cancel\u200e</code>."),
-                _download_service_markup(user_id))
         elif action == "enhance":
             _set_extra_service_state(user_id, "video_enhance")
             limit_label = ("150 ميجابايت" if TELEGRAM_LOCAL_API_ENABLED else "20 ميجابايت")
@@ -27166,7 +27760,7 @@ def _extra_services_callback_impl(call):
                          "التحسين ↢ إضاءة وألوان أحسن، وتشويش أقل، ووضوح أعلى، مع الحفاظ على الأبعاد والصوت",
                          f"الحد ↢ {limit_label}، والمدة 15 دقيقة"],
                         "محتاج FFmpeg وFFprobe على الاستضافة. الملف الأصلي ما بيتغيّر."),
-                _service_nav_markup(user_id, "svc:download"))
+                _service_nav_markup(user_id, "svc:home"))
         else:
             logger.warning("Unknown services callback action: %s", action)
             clear_extra_service_state(user_id)
@@ -27408,8 +28002,8 @@ def _extra_services_callback_impl(call):
                     title = row["title"] or str(row["chat_id"])
                     kb.add(_btn("🗑 حذف " + str(title)[:38], callback_data="pub:remove:" + str(row["chat_id"])))
                 text_value = ui_card("وجهات النشر", [
-                    "• " + esc(r["title"]) + " — " + ("قناة" if r["chat_type"] == "channel" else "مجموعة")
-                    + " — <code>" + str(r["chat_id"]) + "</code>" for r in rows
+                    "• " + esc(r["title"]) + " ↢ " + ("قناة" if r["chat_type"] == "channel" else "مجموعة")
+                    + " ↢ <code>" + str(r["chat_id"]) + "</code>" for r in rows
                 ], "النشر بيتم من حسابك الشخصي، ما من حساب البوت.")
             else:
                 text_value = ui_card("وجهات النشر",
@@ -27540,7 +28134,7 @@ def _extra_services_callback_impl(call):
                 rows = conn.execute("SELECT summary,status,created_at FROM extra_service_logs WHERE user_id=? AND service='publish' ORDER BY id DESC LIMIT 8", (user_id,)).fetchall()
             lines = []
             for row in rows:
-                lines.append("• " + esc(row["created_at"][:16]) + " — " + esc(row["summary"]) + " (" + esc(row["status"]) + ")")
+                lines.append("• " + esc(row["created_at"][:16]) + " ↢ " + esc(row["summary"]) + " (" + esc(row["status"]) + ")")
             kb = _service_nav_markup(user_id, "pub:menu")
             _service_edit(call, ui_card("سجل النشر الأخير",
                                         lines or ["لا توجد عمليات نشر مسجلة بعد."],
@@ -27726,7 +28320,7 @@ def _publish_report(user_id, chat_id, source_chat_id, targets, message_ids, labe
         report.append("\n<b>نُشر جزء من المحتوى:</b>\n" + "\n".join("• " + esc(current_targets.get(x) or str(x)) + f" ({count}/{total_items})" for x, count in partial))
     if failed:
         report.append("\n<b>تعذّر النشر:</b>\n" + "\n".join(
-            "• " + esc(current_targets.get(x) or str(x)) + " — " + esc(failure_notes.get(x, "سبب غير محدد"))
+            "• " + esc(current_targets.get(x) or str(x)) + " ↢ " + esc(failure_notes.get(x, "سبب غير محدد"))
             for x in failed
         ))
     return "\n".join(report)
@@ -28291,27 +28885,6 @@ def _process_extra_service_message(message):
         bot.send_message(chat_id, DOWNLOAD_REMOVED_EN if user_language(user_id) == "en"
                          else DOWNLOAD_REMOVED_AR)
         return True
-        try:
-            raw = _validate_video_download_url(raw)
-        except Exception as exc:
-            bot.send_message(chat_id, esc(str(exc)[:240]), reply_markup=_service_nav_markup(user_id, "svc:home"))
-            return True
-        host = (urllib.parse.urlsplit(raw).hostname or "").lower().rstrip(".")
-        if host in {"vt.tiktok.com", "vm.tiktok.com"}:
-            try:
-                raw = _resolve_tiktok_short_url(raw)
-                raw = _validate_video_download_url(raw)
-            except Exception as exc:
-                bot.send_message(chat_id, esc(str(exc)[:220]),
-                                 reply_markup=_service_nav_markup(user_id, "svc:home"))
-                return True
-        started, note = _start_download_worker(chat_id, user_id, raw)
-        if not started:
-            if note:
-                bot.send_message(chat_id, note, reply_markup=_service_nav_markup(user_id, "svc:home"))
-            return True
-        _service_log(user_id, "download", "Download requested from supported platform", "started")
-        return True
     if action == "lookup_username":
         platform = payload.get("platform", "")
         wait_state = _start_dhikr_wait(chat_id, user_id)
@@ -28438,7 +29011,7 @@ def private_talk_message(message):
 
 
 def _group_ai_requested(message, text_value):
-    if not text_value or not setting(message.chat.id, "group_ai_enabled", 0):
+    if not text_value or not feature_enabled(message.chat.id, "group_ai"):
         return False
     try:
         identity = get_bot_identity()
@@ -28805,9 +29378,16 @@ def protect_group_messages(message):
                 log_action(chat_id, None, user_id,
                            "كتم تلقائي بعد الإنذارات" if muted else "تعذر الكتم التلقائي بعد الإنذارات",
                            f"{reason}; warnings={count}")
-                bot.send_message(chat_id, f"⚠️ مخالفة من {member_label(chat_id, user_id)}: {esc(reason)} — الإنذارات {count}/{limit}.\n{note}")
+                bot.send_message(chat_id, ui_card("⚠️ مخالفة", [
+                    f"العضو ↢ {member_label(chat_id, user_id)}",
+                    f"السبب ↢ {esc(reason)}",
+                    f"الإنذارات ↢ {count}/{limit}",
+                    f"الإجراء ↢ {note}"]), parse_mode="HTML")
             else:
-                bot.send_message(chat_id, f"⚠️ تم حذف رسالة مخالفة من {member_label(chat_id, user_id)}: {esc(reason)} — الإنذارات {count}/{limit}.")
+                bot.send_message(chat_id, ui_card("⚠️ مخالفة", [
+                    f"العضو ↢ {member_label(chat_id, user_id)}",
+                    f"السبب ↢ {esc(reason)}",
+                    f"الإنذارات ↢ {count}/{limit}"]), parse_mode="HTML")
         except ApiTelegramException:
             logger.info("Could not delete filtered message in chat %s", chat_id)
         except Exception:
@@ -29082,19 +29662,30 @@ def sentinel_admin_text(chat_id, user_id):
         ).fetchone()["n"]
         notes = conn.execute("SELECT COUNT(*) n FROM notes WHERE chat_id=?", (chat_id,)).fetchone()["n"]
         filters = conn.execute("SELECT COUNT(*) n FROM filters WHERE chat_id=?", (chat_id,)).fetchone()["n"]
+    ai_on = bool(int(setting(chat_id, "group_ai_enabled", 0) or 0))
+    ai_state = ("On" if ai_on else "Off") if en else ("مفعّل" if ai_on else "متوقف")
     if en:
         return ui_card("Administration ⚙", [f"Warnings ↢ {warned}",
-                                            f"Blocked words ↢ {filters}"])
+                                            f"Blocked words ↢ {filters}",
+                                            f"Group AI ↢ {ai_state}"])
     return ui_card("الإدارة والإشراف ⚙", [f"الإنذارات ↢ {warned}",
-                                          f"الكلمات المحظورة ↢ {filters}"])
+                                          f"الكلمات المحظورة ↢ {filters}",
+                                          f"ذكاء المجموعة ↢ {ai_state}"])
 
 
-def sentinel_admin_markup(user_id):
+def sentinel_admin_markup(user_id, chat_id=None):
     en = user_language(user_id) == "en"
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.row(_btn("Members and warnings ≡" if en else "الأعضاء والإنذارات ≡",
                 callback_data="sentinel:people"),
            _btn("Activity log ⋯" if en else "سجل العمليات ⋯", callback_data="sentinel:logs"))
+    # Group AI is the group owner's switch, so the button is only on their panel.
+    if chat_id is not None and _b4_owner(int(chat_id), user_id):
+        ai_on = bool(int(setting(int(chat_id), "group_ai_enabled", 0) or 0))
+        label = (("Group AI ↢ " + ("on" if ai_on else "off")) if en
+                 else ("ذكاء المجموعة ↢ " + ("مفعّل" if ai_on else "متوقف")))
+        kb.add(_btn(label, callback_data="sentinel:toggle:group_ai_enabled",
+                    style=BTN_STYLE_SUCCESS if ai_on else BTN_STYLE_DANGER))
     kb.add(_btn("All commands §" if en else "كل الأوامر §", callback_data="sentinel:commands"))
     kb.add(_btn("⌂ Main menu" if en else "⌂ القائمة الرئيسية", callback_data="sentinel:home"))
     return kb
@@ -29124,7 +29715,7 @@ def sentinel_members_text(chat_id, user_id):
     warned = sentinel_warned_members(chat_id)
     rows = []
     for row in warned:
-        rows.append(f"{ui_dot(True)} {esc(ui_member_name(chat_id, row['user_id']))} — "
+        rows.append(f"{ui_dot(True)} {esc(ui_member_name(chat_id, row['user_id']))} ↢ "
                     f"<b>{row['count']}/{limit}</b>")
     if not rows:
         rows.append("No member has warnings right now." if en else "ما فيه أحد عليه إنذارات الحين.")
@@ -29602,7 +30193,7 @@ def command_help_lines(en):
     lines = []
     for _key, titles, items in SLASH_COMMAND_GROUPS:
         lines.append(f"<b>{titles[1 if en else 0]}</b>")
-        lines.extend(f"{item[0]} — {item[index]}" for item in items)
+        lines.extend(f"{item[0]} ↢ {item[index]}" for item in items)
     return lines
 
 
@@ -30048,6 +30639,8 @@ def _private_group_list_view(user_id, page=0):
 def _panel_setting_section(key):
     if key == "rules_enabled":
         return "rules"
+    if key == "group_ai_enabled":
+        return "admin"
     return next((section for section, (_, items) in SENTINEL_SECTIONS.items()
                  if any(item_key == key for item_key, _ in items)), None)
 
@@ -30590,11 +31183,8 @@ def _sentinel_callback_impl(call):
             bot.answer_callback_query(call.id, localized(actor_id, "إعداد غير معروف.", "Unknown setting."))
             return
         new_value = 0 if setting(chat_id, key, 0) else 1
-        # «قفل الملصقات» is one switch over three settings: stickers, video
-        # notes and GIFs always move together.
-        if key == "lock_stickers":
-            for companion in ("lock_video_notes", "lock_animations"):
-                set_setting(chat_id, companion, new_value)
+        # The permission is checked before anything is written, so a refused tap
+        # leaves every switch exactly as it was.
         if new_value and section == "security" and not bot_can_delete_messages(chat_id):
             bot.answer_callback_query(
                 call.id,
@@ -30606,6 +31196,10 @@ def _sentinel_callback_impl(call):
             return
         audit_action = "تغيير إعداد حماية" if section == "security" else "تغيير إعداد من لوحة التحكم"
         set_setting(chat_id, key, new_value, audit=(actor_id, audit_action, f"{key}={new_value}"))
+        # «قفل الملصقات» is one switch over three settings: stickers, video notes
+        # and GIFs move together here exactly as they do by command.
+        if key in PROTECTION_COMPANIONS:
+            write_protection_setting(chat_id, key, new_value)
         bot.answer_callback_query(call.id, localized(actor_id, "تم تحديث الإعداد وحفظه.", "Setting updated and saved."))
 
         page = section
@@ -30634,7 +31228,7 @@ def _sentinel_callback_impl(call):
             text_value = sentinel_toggle_section_text(chat_id, page, actor_id)
         markup = sentinel_section_markup(chat_id, page, actor_id)
     elif page == "admin":
-        text_value, markup = sentinel_admin_text(chat_id, actor_id), sentinel_admin_markup(actor_id)
+        text_value, markup = sentinel_admin_text(chat_id, actor_id), sentinel_admin_markup(actor_id, chat_id)
     elif page == "security_more":
         en = user_language(actor_id) == "en"
         kb = types.InlineKeyboardMarkup(row_width=2)
@@ -31718,24 +32312,6 @@ def _b11_rank(message, direction, role, words, en):
                   f"تم {'رفع' if moving_up else 'تنزيل'} {name} من {was} إلى {now}.")
     # A power that came from the rank leaves with it. Anything granted to the
     # member directly stays, and the confirmation says so instead of pretending.
-    notes = []
-    try:
-        if _b4_clean_exempt(chat_id, target_id):
-            notes.append("He is still exempt from the media cleaner, and that exemption was granted to him directly."
-                         if en else
-                         "ولا يزال مستثنى من تنظيف الوسائط، والاستثناء هذا معطى له مباشرة مو من الرتبة.")
-    except Exception:
-        logger.debug("Could not read a cleaner exemption", exc_info=True)
-    try:
-        state = member_status(chat_id, target_id, force=True)
-        if state in ("restricted", "kicked"):
-            notes.append("He is still restricted by Telegram itself, outside the rank."
-                         if en else
-                         "ولا يزال مقيّدًا من تيليجرام نفسه، وهذا خارج الرتبة.")
-    except Exception:
-        logger.debug("Could not read a member's Telegram state", exc_info=True)
-    if notes:
-        text_value += "\n" + "\n".join(notes)
     send_reply(message, text_value)
 
 
@@ -31951,7 +32527,7 @@ def _b11_new_member(message, member):
     name = esc(ui_member_name(chat_id, user_id, "")) or str(user_id)
     text_value = ui_card("تحقق العضو الجديد", [
         f"العضو ↢ {name}",
-        "اضغط أنا موجود عشان تقدر تكتب في المجموعة.",
+        "الخطوة ↢ اضغط «أنا موجود» عشان تقدر تكتب في المجموعة",
     ])
     markup = types.InlineKeyboardMarkup(row_width=1).add(
         _btn("أنا موجود", callback_data=f"b11:verify:{chat_id}:{user_id}",
